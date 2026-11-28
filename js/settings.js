@@ -6,7 +6,7 @@ import { formatDate, formatDateTime, formatBytes } from './format.js';
 import { registerActions, registerChange, errorMessage } from './actions.js';
 import { exportBackup, backupFileName, validateBackup, importBackup, resetApp, storageInfo, loadSettings, saveSettings, DEFAULT_SETTINGS, requestPersistence } from './storage.js';
 
-export const APP_VERSION = '2.3.0';
+export const APP_VERSION = '2.4.0';
 
 // "Add to Home Screen": Chrome/Android can show the system install dialog;
 // iOS Safari has no API for it, so there the steps are shown instead.
@@ -38,7 +38,12 @@ function installHTML() {
   return `<p class="muted">${esc(t('settings.installOther'))}</p>`;
 }
 
-// App settings block, shown at the bottom of the Camera screen.
+// Settings screen (own tab in the bottom bar).
+export function renderSettings(root) {
+  root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.settings'))}</h1></div>${appSettingsHTML()}`;
+  hydrateAppSettings(root);
+}
+
 export function appSettingsHTML() {
   const s = state.settings;
   const lastBackup = s.lastBackupAt ? formatDateTime(s.lastBackupAt) : t('settings.never');

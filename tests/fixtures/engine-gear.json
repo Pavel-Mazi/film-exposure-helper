@@ -1,0 +1,101 @@
+{
+  "cameras": [
+    {
+      "id": "pentax-me",
+      "brand": "Pentax",
+      "model": "ME",
+      "type": "slr",
+      "filmFormat": "135",
+      "frameSize": "36×24",
+      "mount": "pentax-k",
+      "exposureMode": "aperture-priority",
+      "shutterSpeeds": [],
+      "minShutterTime": "1/1000",
+      "maxShutterTime": "8",
+      "mechanicalSpeeds": [
+        "1/100"
+      ],
+      "supportsBulb": true,
+      "hasLightMeter": true,
+      "meterType": "ttl",
+      "compensation": "iso-dial",
+      "isoDialMin": 12,
+      "isoDialMax": 1600,
+      "hasStabilization": false,
+      "ownedByDefault": true,
+      "notes": {
+        "ru": "Приоритет диафрагмы (AUTO): выдержку 8 – 1/1000 с камера выбирает сама. Механическая 1/100 (100X) и B. Не путать с ME Super. Отдельного диска экспокоррекции нет — коррекция через диск ASA.",
+        "en": "Aperture priority (AUTO): the camera sets 8 – 1/1000 s itself. Mechanical 1/100 (100X) and B. Not the ME Super. No compensation dial — compensate with the ASA dial."
+      }
+    }
+  ],
+  "lenses": [
+    {
+      "id": "minolta-md-zoom-35-105-3.5-4.5",
+      "brand": "Minolta",
+      "model": "MD Zoom 35–105mm f/3.5–4.5",
+      "type": "zoom",
+      "mount": "minolta-sr",
+      "mountVariant": "MD",
+      "focalLengthMin": 35,
+      "focalLengthMax": 105,
+      "apertureMinFNumber": 3.5,
+      "apertureMaxFNumber": 22,
+      "apertureStops": [
+        3.5,
+        4,
+        5.6,
+        8,
+        11,
+        16,
+        22
+      ],
+      "optionalApertureStops": [],
+      "apertureByFocalLength": [
+        {
+          "focal": 35,
+          "fNumber": 3.5
+        },
+        {
+          "focal": 105,
+          "fNumber": 4.5
+        }
+      ],
+      "constantAperture": false,
+      "hasStabilization": false,
+      "filterDiameter": null,
+      "minFocusDistance": null,
+      "handheldTable": null
+    },
+    {
+      "id": "smc-pentax-m-50-1.7",
+      "brand": "Pentax",
+      "model": "SMC Pentax-M 50mm f/1.7",
+      "type": "prime",
+      "mount": "pentax-k",
+      "mountVariant": "K",
+      "focalLengthMin": 50,
+      "focalLengthMax": 50,
+      "apertureMinFNumber": 1.7,
+      "apertureMaxFNumber": 22,
+      "apertureStops": [
+        1.7,
+        2,
+        2.8,
+        4,
+        5.6,
+        8,
+        11,
+        16,
+        22
+      ],
+      "optionalApertureStops": [],
+      "apertureByFocalLength": null,
+      "constantAperture": true,
+      "hasStabilization": false,
+      "filterDiameter": null,
+      "minFocusDistance": null,
+      "handheldTable": null
+    }
+  ]
+}

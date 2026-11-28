@@ -17,7 +17,7 @@ export const state = {
   rolls: [],
   shots: [],
   route: 'calc',
-  ui: { libraryTab: 'lenses', journalTab: 'rolls', showArchivedCameras: false, showArchivedLenses: false, filmFilter: { q: '', type: 'all', iso: '', brand: '', process: '' }, journalFilter: { camera: '', type: '', status: '', iso: '', from: '', to: '' } },
+  ui: { filmDraft: null, libraryTab: 'lenses', journalTab: 'rolls', showArchivedCameras: false, showArchivedLenses: false, filmFilter: { q: '', type: 'all', iso: '', brand: '', process: '' }, journalFilter: { camera: '', type: '', status: '', iso: '', from: '', to: '' } },
 };
 
 let renderFn = () => {};

@@ -3,24 +3,24 @@ import { state, setRenderer, render, refresh, updateSettings } from './state.js'
 import { t, setLanguage } from './i18n.js';
 import { esc, icon, toast, hydrateImages, closeAllSheets, isPicking } from './ui.js';
 import { initActions, registerActions } from './actions.js';
-import { openDB, loadSettings, saveSettings, seedIfNeeded, uid } from './storage.js';
+import { openDB, loadSettings, saveSettings, seedIfNeeded, uid, get, getAll, put, nowISO } from './storage.js';
 import { normalizeCamera, normalizeLens, normalizeFilm, cameraFromCatalog, lensFromCatalog } from './catalog.js';
 import { renderCalculator } from './calculator.js';
 import { renderCameras } from './cameras.js';
 import { lensesHTML } from './lenses.js';
 import { filmLibraryHTML } from './films.js';
 import { renderJournal } from './journal.js';
-import { applyTheme } from './settings.js';
+import { applyTheme, renderSettings } from './settings.js';
 import { renderSetup } from './setup.js';
 import './timer.js';
 
-// Two screens in the bottom bar: the light meter and the camera (lens, film,
-// app settings). Older pages still open by address but have no button.
-const ROUTES = ['calc', 'setup', 'cameras', 'journal', 'library'];
-const NAV_ROUTES = ['calc', 'setup'];
-const NAV_ICONS = { calc: 'aperture', setup: 'camera' };
+// Three screens in the bottom bar: the light meter, the camera (lens, film)
+// and app settings. Older pages still open by address but have no button.
+const ROUTES = ['calc', 'setup', 'settings', 'cameras', 'journal', 'library'];
+const NAV_ROUTES = ['calc', 'setup', 'settings'];
+const NAV_ICONS = { calc: 'aperture', setup: 'camera', settings: 'settings' };
 const NAV_PARENT = { cameras: 'setup', library: 'setup', journal: 'setup' };
-const ROUTE_ALIASES = { settings: 'setup' };
+const ROUTE_ALIASES = {};
 
 async function loadCatalogs() {
   const get = async (path) => {
@@ -34,6 +34,51 @@ async function loadCatalogs() {
     lenses: lenses.lenses,
     films: films.films.map(normalizeFilm),
   };
+}
+
+// One-time update of the user's saved gear to the current catalog: a single
+// camera (Minolta SR-1) and the two lenses as marked on their rings. Other
+// cameras and lenses are archived, not deleted, so old rolls keep their links.
+const EQUIPMENT_VERSION = 2;
+const LENS_RENAMES = { 'minolta-auto-rokkor-pf-55-1.8': 'minolta-auto-rokkor-pf-55-2' };
+const SPEC_KEYS = ['brand', 'model', 'type', 'mount', 'mountVariant', 'focalLengthMin', 'focalLengthMax', 'apertureMinFNumber', 'apertureMaxFNumber',
+  'apertureStops', 'optionalApertureStops', 'apertureByFocalLength', 'constantAperture', 'hasStabilization', 'filterDiameter', 'minFocusDistance', 'handheldTable'];
+
+async function migrateEquipment() {
+  const meta = await get('meta', 'equipment');
+  if ((meta?.version || 0) >= EQUIPMENT_VERSION) return;
+  const now = nowISO();
+  const camCat = state.catalog.cameras.filter((c) => c.ownedByDefault);
+  const lensCat = state.catalog.lenses.filter((l) => l.ownedByDefault);
+
+  const cams = (await getAll('cameras')).filter((c) => !c.archivedAt);
+  let keepCam = null;
+  for (const entry of camCat) {
+    const found = cams.find((c) => c.catalogId === entry.id);
+    keepCam = found || { ...cameraFromCatalog(entry, uid('cam')), createdAt: now };
+    if (!found) await put('cameras', keepCam);
+  }
+  for (const c of cams) {
+    if (c.id !== keepCam?.id) await put('cameras', { ...c, archivedAt: now, updatedAt: now });
+  }
+
+  const lenses = (await getAll('lenses')).filter((l) => !l.archivedAt);
+  const kept = new Set();
+  for (const [i, entry] of lensCat.entries()) {
+    const found = lenses.find((l) => !kept.has(l.id) && (l.catalogId === entry.id || LENS_RENAMES[l.catalogId] === entry.id));
+    const fresh = lensFromCatalog(entry, found?.id || uid('lens'));
+    const spec = Object.fromEntries(SPEC_KEYS.map((k) => [k, fresh[k]]));
+    const rec = found
+      ? { ...found, ...spec, catalogId: entry.id, updatedAt: now }
+      : { ...fresh, createdAt: new Date(Date.now() + i).toISOString() };
+    await put('lenses', rec);
+    kept.add(rec.id);
+  }
+  for (const l of lenses) {
+    if (!kept.has(l.id)) await put('lenses', { ...l, archivedAt: now, updatedAt: now });
+  }
+  await put('meta', { key: 'equipment', version: EQUIPMENT_VERSION, at: now });
+  if (keepCam) updateSettings({ activeCameraId: keepCam.id }, { rerender: false });
 }
 
 function renderNav() {
@@ -65,7 +110,7 @@ function renderApp() {
   const caret = document.activeElement?.selectionStart;
   renderNav();
   document.title = `${t(`nav.${state.route}`)} · Exposure Helper`;
-  ({ calc: renderCalculator, setup: renderSetup, cameras: renderCameras, journal: renderJournal, library: renderLibrary })[state.route](view);
+  ({ calc: renderCalculator, setup: renderSetup, settings: renderSettings, cameras: renderCameras, journal: renderJournal, library: renderLibrary })[state.route](view);
   hydrateImages(view);
   if (fk) {
     const el = view.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
@@ -157,6 +202,7 @@ async function boot() {
       const lenses = state.catalog.lenses.filter((l) => l.ownedByDefault).map((l, i) => ({ ...lensFromCatalog(l, uid('lens')), createdAt: at(i) }));
       return { cameras, lenses };
     });
+    await migrateEquipment();
     await refresh();
     if (seeded?.cameras?.length && !state.settings.activeCameraId) {
       updateSettings({ activeCameraId: seeded.cameras[0].id }, { rerender: false });

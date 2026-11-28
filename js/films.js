@@ -34,8 +34,8 @@ export function filmSnapshot(f) {
 
 // ---------------------------------------------------------------------------
 // Film in the camera: brand (searchable list), ISO, colour / B&W, frames and
-// the date it was loaded. One current roll per camera; every change is saved
-// at once, so there is no form to submit.
+// the date it was loaded. One current roll per camera. Edits go into a draft
+// (state.ui.filmDraft) and are written only when "Add film" / "Save" is tapped.
 // ---------------------------------------------------------------------------
 // [name, search aliases]. Ordered by how often people shoot them.
 export const FILM_BRANDS = [
@@ -99,10 +99,57 @@ export function filmLine(camera) {
   return `${f.roll.unknownFilm ? t('film.unknown') : rollFilmName(f.roll)} · ISO ${f.iso}`;
 }
 
+const FORM_KEYS = ['brand', 'iso', 'type', 'frames', 'date'];
+
+function draftFor(camera) {
+  const d = state.ui.filmDraft;
+  return camera && d && d.cameraId === camera.id ? d.values : null;
+}
+
+// What the form shows: the unsaved draft if there is one, else the saved roll.
+function formValues(camera) {
+  const saved = filmFields(camera);
+  return { ...saved, ...(draftFor(camera) || {}) };
+}
+
+function isDirty(camera) {
+  const d = draftFor(camera);
+  if (!d) return false;
+  const saved = filmFields(camera);
+  return FORM_KEYS.some((k) => d[k] !== saved[k]);
+}
+
+// silent: keep the DOM as typed (no full re-render, so a tap on the button
+// right after typing is not lost) and refresh only the button area.
+function setDraft(cameraId, change, { silent = false } = {}) {
+  const camera = state.cameras.find((c) => c.id === cameraId);
+  if (!camera) return;
+  const cur = formValues(camera);
+  state.ui.filmDraft = { cameraId, values: Object.fromEntries(FORM_KEYS.map((k) => [k, k in change ? change[k] : cur[k]])) };
+  if (!silent) { render(); return; }
+  const box = document.querySelector(`[data-film-actions="${CSS.escape(cameraId)}"]`);
+  if (box) box.innerHTML = filmActionsHTML(camera);
+}
+
+function filmActionsHTML(camera) {
+  const saved = filmFields(camera);
+  const dirty = isDirty(camera);
+  const cid = esc(camera.id);
+  const saveBtn = !saved.roll
+    ? `<button type="button" class="btn btn--primary btn--block" data-action="film-save" data-camera="${cid}">${icon('plus')}<span>${esc(t('film.add'))}</span></button>`
+    : dirty
+      ? `<button type="button" class="btn btn--primary btn--block" data-action="film-save" data-camera="${cid}">${icon('check')}<span>${esc(t('film.save'))}</span></button>`
+      : `<button type="button" class="btn btn--block" disabled>${icon('check')}<span>${esc(t('film.upToDate'))}</span></button>`;
+  return `${dirty && saved.roll ? `<p class="inline-warn">${icon('warn')}<span>${esc(t('film.unsaved'))}</span></p>` : ''}
+    ${saveBtn}
+    ${saved.roll ? `<button type="button" class="btn btn--ghost btn--sm btn--block" data-action="film-clear" data-camera="${cid}">${esc(t('film.clear'))}</button>` : ''}`;
+}
+
 async function saveFilm(cameraId, change) {
   const camera = state.cameras.find((c) => c.id === cameraId);
   if (!camera) return;
   const cur = filmFields(camera);
+  const isNew = !cur.roll;
   const f = { brand: cur.brand, iso: cur.iso, type: cur.type, frames: cur.frames, date: cur.date, ...change };
   const prev = cur.roll?.filmStockSnapshot || null;
   const sameBrand = !!prev && !!f.brand && rollBrand(cur.roll) === f.brand;
@@ -132,8 +179,9 @@ async function saveFilm(cameraId, change) {
       requestPersistence();
     }
     updateSettings({ isoOverride: null }, { rerender: false });
+    state.ui.filmDraft = null;
     await refresh('rolls');
-    toast(t('film.saved'), 'ok', { duration: 1400 });
+    toast(t(isNew ? 'film.added' : 'film.saved'), 'ok', { duration: 1600 });
   } catch (err) {
     console.error(err);
     toast(errorMessage(err), 'error');
@@ -142,12 +190,12 @@ async function saveFilm(cameraId, change) {
 
 const quickPick = ({ cid, key, values, value, placeholder, fk }) => `<div class="iso-pick ${values.length === 3 ? 'iso-pick--3' : ''}">
   ${values.map((v) => `<button type="button" class="chip ${value === v ? 'is-active' : ''}" data-action="film-set" data-camera="${cid}" data-key="${key}" data-value="${v}" aria-pressed="${value === v}" data-fk="${fk}-${v}">${v}</button>`).join('')}
-  <input type="number" inputmode="numeric" min="1" step="1" value="${values.includes(value) ? '' : esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" data-on-change="film-input" data-camera="${cid}" data-key="${key}" data-fk="${fk}-custom">
+  <input type="number" inputmode="numeric" min="1" step="1" value="${values.includes(value) ? '' : esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" data-on-input="film-typing" data-on-change="film-typing" data-camera="${cid}" data-key="${key}" data-fk="${fk}-custom">
 </div>`;
 
 export function filmFormHTML(camera) {
   if (!camera) return '';
-  const f = filmFields(camera);
+  const f = formValues(camera);
   const cid = esc(camera.id);
   return `<div class="film-form">
     <div class="field"><span class="label">${esc(t('film.brandLabel'))}</span>
@@ -167,13 +215,13 @@ export function filmFormHTML(camera) {
     <div class="field"><label for="film-date">${esc(t('film.dateLabel'))}</label>
       <input id="film-date" type="date" value="${esc(f.date)}" max="${esc(todayDate())}" data-on-change="film-input" data-camera="${cid}" data-key="date" data-fk="film-date">
     </div>
-    ${f.roll ? `<button type="button" class="btn btn--ghost btn--sm btn--block" data-action="film-clear" data-camera="${cid}">${esc(t('film.clear'))}</button>` : `<p class="hint">${esc(t('film.autoSaveHint'))}</p>`}
+    <div class="film-actions" data-film-actions="${cid}">${filmActionsHTML(camera)}</div>
   </div>`;
 }
 
 function openBrandPicker(cameraId) {
   const camera = state.cameras.find((c) => c.id === cameraId);
-  const current = filmFields(camera).brand;
+  const current = formValues(camera).brand;
   const body = `<div class="search">${icon('search')}<input type="search" data-brand-q placeholder="${esc(t('film.brandSearch'))}" aria-label="${esc(t('film.brandSearch'))}" autocomplete="off" autocapitalize="words" enterkeyhint="done"></div>
     <div class="brand-list" data-brand-list></div>`;
   openSheet({
@@ -200,7 +248,7 @@ function openBrandPicker(cameraId) {
         const b = e.target.closest('[data-brand]');
         if (!b) return;
         close();
-        saveFilm(cameraId, { brand: b.dataset.brand });
+        setDraft(cameraId, { brand: b.dataset.brand });
       });
       draw();
     },
@@ -215,8 +263,13 @@ export function filmCardHTML(camera) {
 
 registerActions({
   'pick-brand': (el) => openBrandPicker(el.dataset.camera),
-  'film-set': (el) => saveFilm(el.dataset.camera, { [el.dataset.key]: el.dataset.key === 'type' ? el.dataset.value : Number(el.dataset.value) }),
+  'film-set': (el) => setDraft(el.dataset.camera, { [el.dataset.key]: el.dataset.key === 'type' ? el.dataset.value : Number(el.dataset.value) }),
+  'film-save': (el) => {
+    const camera = state.cameras.find((c) => c.id === el.dataset.camera);
+    if (camera) saveFilm(camera.id, formValues(camera));
+  },
   'film-clear': async (el) => {
+    state.ui.filmDraft = null;
     try {
       await closeActiveRoll(el.dataset.camera);
       await refresh('rolls');
@@ -229,16 +282,23 @@ registerActions({
 
 registerChange({
   'film-input': (el) => {
-    const key = el.dataset.key;
-    if (key === 'date') {
-      if (el.value) saveFilm(el.dataset.camera, { date: el.value });
-      return;
-    }
-    const n = Math.round(Number(String(el.value).replace(',', '.')));
-    if (!(n > 0)) { render(); return; }
-    saveFilm(el.dataset.camera, { [key]: n });
+    if (el.dataset.key === 'date' && el.value) setDraft(el.dataset.camera, { date: el.value }, { silent: true });
   },
 });
+
+// Custom ISO / frames: store as typed, un-highlight the quick chips.
+function filmTyping(el) {
+  const n = Math.round(Number(String(el.value).replace(',', '.')));
+  if (!(n > 0)) return;
+  el.closest('.iso-pick')?.querySelectorAll('.chip').forEach((c) => {
+    const on = Number(c.dataset.value) === n;
+    c.classList.toggle('is-active', on);
+    c.setAttribute('aria-pressed', String(on));
+  });
+  setDraft(el.dataset.camera, { [el.dataset.key]: n }, { silent: true });
+}
+registerChange({ 'film-typing': filmTyping });
+registerInput({ 'film-typing': filmTyping });
 
 registerActions({
   'load-film': () => { location.hash = '#setup'; },

@@ -114,7 +114,7 @@ img { max-width: 100%; }
   left: 0; right: 0; bottom: 0;
   z-index: 20;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   padding: 6px calc(6px + var(--safe-right)) calc(6px + var(--safe-bottom)) calc(6px + var(--safe-left));
   background: var(--bg);
   border-top: 1px solid var(--line-strong);
@@ -209,7 +209,8 @@ img { max-width: 100%; }
 .group-title { margin: 22px 4px 10px; font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
 .card__title-sub { font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--muted); }
 .film-form { display: grid; gap: 2px; }
-.film-form .field:last-of-type { margin-bottom: 6px; }
+.film-actions { display: grid; gap: 8px; margin-top: 10px; }
+.film-actions .inline-warn { margin: 0; }
 .select-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--field); color: var(--text); font: inherit; font-size: 16px; font-weight: 600; text-align: left; cursor: pointer; }
 .select-btn .muted { font-weight: 500; }
 .select-btn .ico { color: var(--faint); flex: none; }

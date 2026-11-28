@@ -1,12 +1,10 @@
-// Camera screen: which camera and lens are in hand, the film loaded in it,
-// and the app settings underneath.
+// Camera screen: which camera and lens are in hand and the film loaded in it.
 import { activeCamera, visibleCameras, compatibleLenses, selectedLens, focalFor, cameraName } from './state.js';
 import { t } from './i18n.js';
 import { esc, icon } from './ui.js';
 import { formatAperture } from './format.js';
 import { buildContext, handheldText } from './calculator.js';
 import { filmFormHTML } from './films.js';
-import { appSettingsHTML, hydrateAppSettings } from './settings.js';
 
 function cameraCardHTML(cams, active) {
   if (cams.length < 2) return '';
@@ -51,9 +49,6 @@ export function renderSetup(root) {
       <section class="card">
         <h3 class="card__title">${esc(t('setup.film'))}${cams.length > 1 ? ` <span class="card__title-sub">${esc(cameraName(cam))}</span>` : ''}</h3>
         ${filmFormHTML(cam)}
-      </section>` : `<div class="card empty"><p>${esc(t('calc.noCamera'))}</p></div>`}
-    <h2 class="group-title">${esc(t('setup.app'))}</h2>
-    ${appSettingsHTML()}`;
-  hydrateAppSettings(root);
+      </section>` : `<div class="card empty"><p>${esc(t('calc.noCamera'))}</p></div>`}`;
 }
 

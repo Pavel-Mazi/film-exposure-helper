@@ -13,9 +13,15 @@ const cams = Object.fromEntries(load('cameras.json').cameras.map((c) => [c.id, n
 const lenses = Object.fromEntries(load('lenses.json').lenses.map((l) => [l.id, normalizeLens(l)]));
 const films = Object.fromEntries(load('films.json').films.map((f) => [f.id, normalizeFilm(f)]));
 
+// Gear that is no longer in the app catalog but still exercises engine paths
+// (aperture priority, variable-aperture zoom, other mounts).
+const extra = JSON.parse(readFileSync(new URL('./fixtures/engine-gear.json', import.meta.url), 'utf8'));
+for (const c of extra.cameras) cams[c.id] = normalizeCamera(c);
+for (const l of extra.lenses) lenses[l.id] = normalizeLens(l);
+
 const SR1 = { ...cams['minolta-sr-1'], id: 'sr1' };
 const ME = { ...cams['pentax-me'], id: 'me' };
-const ROKKOR = lenses['minolta-auto-rokkor-pf-55-1.8'];
+const ROKKOR = lenses['minolta-auto-rokkor-pf-55-2'];
 const ZOOM = lenses['minolta-md-zoom-35-70-3.5'];
 const VARZOOM = lenses['minolta-md-zoom-35-105-3.5-4.5'];
 const PENTAX50 = lenses['smc-pentax-m-50-1.7'];
@@ -45,13 +51,13 @@ test('SR-1 never gets a non-existent fixed shutter speed', () => {
   }
 });
 
-test('MD Zoom 35–70 never offers f/2.8; Rokkor offers f/1.8; f/22 is opt-in on Rokkor', () => {
-  assert.ok(!availableApertures(ZOOM, 50).some((a) => a.N === 2.8));
+test('Lens apertures match the rings: Rokkor f/2–22, MD Zoom f/3.5–22 without f/2.8 or f/4', () => {
+  assert.ok(!availableApertures(ZOOM, 50).some((a) => a.N === 2.8 || a.N === 4));
   assert.equal(availableApertures(ZOOM, 35)[0].N, 3.5);
-  assert.equal(availableApertures(ROKKOR, 55)[0].N, 1.8);
-  assert.ok(!availableApertures(ROKKOR, 55).some((a) => a.N === 22));
-  const with22 = { ...ROKKOR, apertureStops: [...ROKKOR.apertureStops, 22] };
-  assert.ok(availableApertures(with22, 55).some((a) => a.N === 22));
+  assert.ok(availableApertures(ZOOM, 35).some((a) => a.N === 22));
+  assert.equal(availableApertures(ROKKOR, 55)[0].N, 2);
+  assert.ok(!availableApertures(ROKKOR, 55).some((a) => a.N === 1.8));
+  assert.ok(availableApertures(ROKKOR, 55).some((a) => a.N === 22));
   for (let ev = 0; ev <= 18; ev++) {
     const r = calculateExposure({ camera: SR1, lens: ZOOM, focalLength: 50, iso: 400, ev100: ev, mode: 'portrait' });
     assert.ok(r.primary.N >= 3.5);
@@ -215,7 +221,7 @@ test('Modes trade shutter for aperture when the light allows it (SR-1, ISO 200, 
   assert.equal(pick('balanced').N, 8);
   assert.equal(pick('landscape').N, 11);
   assert.equal(pick('freeze').t, 1 / 500);
-  assert.equal(pick('blur').N, 16);
+  assert.equal(pick('blur').N, 22);
   const pairs = new Set(MODES.map((m) => `${pick(m).t}/${pick(m).N}`));
   assert.ok(pairs.size >= 4, `only ${pairs.size} distinct pairs`);
 });
