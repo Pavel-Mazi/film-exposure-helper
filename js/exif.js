@@ -15,6 +15,8 @@ const TAGS = {
   brightnessValue: 0x9203,
   exposureBias: 0x9204,
   lensModel: 0xa434,
+  dateTimeOriginal: 0x9003,
+  offsetTimeOriginal: 0x9011,
 };
 
 function findTiff(bytes) {
@@ -103,7 +105,30 @@ export function parseExposureExif(buffer) {
     make: ifd0[TAGS.make] || '',
     model: ifd0[TAGS.model] || '',
     lens: exif[TAGS.lensModel] || '',
+    takenAt: exifDate(exif[TAGS.dateTimeOriginal], exif[TAGS.offsetTimeOriginal]),
   };
+}
+
+// "2026:11:28 14:32:05" (+ optional "+03:00") → ISO string, or null.
+export function exifDate(value, offset) {
+  const m = /^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})/.exec(String(value || ''));
+  if (!m) return null;
+  const [, y, mo, d, h, mi, se] = m.map(Number);
+  if (/^[+-]\d{2}:\d{2}$/.test(String(offset || ''))) {
+    const ms = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}${offset}`);
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+  }
+  const local = new Date(y, mo - 1, d, h, mi, se);
+  return Number.isFinite(local.getTime()) ? local.toISOString() : null;
+}
+
+// EXIF sits at the start of a JPEG/HEIC; read just the head of big photos
+// (phones can run out of memory on a 5 MB+ buffer), the whole file only if needed.
+export async function readExposureFromFile(file, headBytes = 512 * 1024) {
+  const head = await file.slice(0, headBytes).arrayBuffer();
+  const meta = parseExposureExif(head);
+  if ((meta && (meta.exposureTime || Number.isFinite(meta.brightness))) || file.size <= headBytes) return meta;
+  return parseExposureExif(await file.arrayBuffer());
 }
 
 // Scene brightness as EV at ISO 100. The phone exposed for what it metered,

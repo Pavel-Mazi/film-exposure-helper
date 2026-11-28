@@ -6,16 +6,45 @@ import { formatDate, formatDateTime, formatBytes } from './format.js';
 import { registerActions, registerChange, errorMessage } from './actions.js';
 import { exportBackup, backupFileName, validateBackup, importBackup, resetApp, storageInfo, loadSettings, saveSettings, DEFAULT_SETTINGS, requestPersistence } from './storage.js';
 
-export const APP_VERSION = '2.1.1';
+export const APP_VERSION = '2.3.0';
 
-export function renderSettings(root) {
+// "Add to Home Screen": Chrome/Android can show the system install dialog;
+// iOS Safari has no API for it, so there the steps are shown instead.
+let installEvent = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installEvent = e;
+  render();
+});
+window.addEventListener('appinstalled', () => {
+  installEvent = null;
+  render();
+});
+const isStandalone = () => !!(window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone);
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+function installHTML() {
+  if (isStandalone()) {
+    return `<p class="ok-line">${icon('check')}<span>${esc(t('settings.installedOk'))}</span></p>`;
+  }
+  if (installEvent) {
+    return `<button class="btn btn--primary btn--block" data-action="install-app">${icon('download')}<span>${esc(t('settings.installBtn'))}</span></button>
+      <p class="hint">${esc(t('settings.offlineHint'))}</p>`;
+  }
+  if (isIOS()) {
+    return `<p class="muted">${esc(t('settings.installIOS'))}</p>
+      <ol class="photo-steps"><li>${esc(t('settings.installIOS1'))}</li><li>${esc(t('settings.installIOS2'))}</li><li>${esc(t('settings.installIOS3'))}</li></ol>`;
+  }
+  return `<p class="muted">${esc(t('settings.installOther'))}</p>`;
+}
+
+// App settings block, shown at the bottom of the Camera screen.
+export function appSettingsHTML() {
   const s = state.settings;
   const lastBackup = s.lastBackupAt ? formatDateTime(s.lastBackupAt) : t('settings.never');
   const daysSince = s.lastBackupAt ? Math.floor((Date.now() - Date.parse(s.lastBackupAt)) / 86400000) : null;
-  const hasData = state.rolls.length || state.shots.length;
-  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
-  root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.settings'))}</h1></div>
-    <section class="card">
+  const hasData = state.rolls.length > 0;
+  return `<section class="card">
       <h3 class="card__title">${esc(t('settings.appearance'))}</h3>
       <div class="field"><span class="label">${esc(t('settings.language'))}</span>
         <div class="seg">${['ru', 'en'].map((l) => `<button class="seg__btn ${getLanguage() === l ? 'is-active' : ''}" data-action="set-language" data-value="${l}" aria-pressed="${getLanguage() === l}">${l === 'ru' ? 'Русский' : 'English'}</button>`).join('')}</div>
@@ -23,13 +52,6 @@ export function renderSettings(root) {
       <div class="field"><span class="label">${esc(t('settings.theme'))}</span>
         <div class="seg">${['dark', 'light', 'system'].map((v) => `<button class="seg__btn ${s.theme === v ? 'is-active' : ''}" data-action="set-theme" data-value="${v}" aria-pressed="${s.theme === v}">${esc(t(`theme.${v}`))}</button>`).join('')}</div>
         <p class="hint">${esc(t('settings.themeHint'))}</p>
-      </div>
-    </section>
-    <section class="card">
-      <h3 class="card__title">${esc(t('settings.exposure'))}</h3>
-      <div class="field"><span class="label">${esc(t('settings.safety'))}</span>
-        <div class="seg">${[1, 1.5, 2, 4].map((v) => `<button class="seg__btn ${Number(s.handheldSafetyFactor) === v ? 'is-active' : ''}" data-action="set-safety" data-value="${v}">${v}×</button>`).join('')}</div>
-        <p class="hint">${esc(t('settings.safetyHint'))}</p>
       </div>
     </section>
     <section class="card">
@@ -41,7 +63,6 @@ export function renderSettings(root) {
         <button class="btn btn--primary btn--block" data-action="export-backup">${icon('download')}<span>${esc(t('settings.export'))}</span></button>
         <label class="btn btn--block">${icon('upload')}<span>${esc(t('settings.import'))}</span><input type="file" accept="application/json,.json" hidden data-on-change="import-file"></label>
       </div>
-      <p class="hint">${esc(t('settings.backupImages'))}</p>
     </section>
     <section class="card">
       <h3 class="card__title">${esc(t('settings.storage'))}</h3>
@@ -51,8 +72,7 @@ export function renderSettings(root) {
     </section>
     <section class="card">
       <h3 class="card__title">${esc(t('settings.install'))}</h3>
-      <p class="muted">${esc(standalone ? t('settings.installed') : t('settings.installHint'))}</p>
-      <p class="hint">${esc(t('settings.offlineHint'))}</p>
+      ${installHTML()}
     </section>
     <section class="card card--danger">
       <h3 class="card__title">${esc(t('settings.reset'))}</h3>
@@ -60,13 +80,14 @@ export function renderSettings(root) {
       <button class="btn btn--danger" data-action="reset-app">${icon('trash')}<span>${esc(t('settings.resetBtn'))}</span></button>
     </section>
     <p class="footer-note">Exposure Helper ${APP_VERSION} · ${esc(t('settings.about'))}</p>`;
+}
 
+export function hydrateAppSettings(root) {
   storageInfo().then((info) => {
     const el = root.querySelector('[data-storage-info]');
     if (!el) return;
     el.innerHTML = `<p>${esc(t('settings.usage'))}: <strong>${esc(formatBytes(info.usage))}</strong>${info.quota ? ` / ${esc(formatBytes(info.quota))}` : ''}</p>
-      <p>${esc(t('settings.persisted'))}: <strong>${esc(info.persisted === null ? t('common.unknown') : info.persisted ? t('common.yes') : t('common.no'))}</strong></p>
-      <p>${esc(t('settings.counts', { cameras: state.cameras.length, lenses: state.lenses.length, rolls: state.rolls.length, shots: state.shots.length }))}</p>`;
+      <p>${esc(t('settings.persisted'))}: <strong>${esc(info.persisted === null ? t('common.unknown') : info.persisted ? t('common.yes') : t('common.no'))}</strong></p>`;
   });
 }
 
@@ -184,7 +205,18 @@ registerActions({
     applyTheme(el.dataset.value);
     updateSettings({ theme: el.dataset.value });
   },
-  'set-safety': (el) => updateSettings({ handheldSafetyFactor: Number(el.dataset.value) }),
+  'install-app': async () => {
+    const ev = installEvent;
+    if (!ev) return;
+    installEvent = null;
+    try {
+      ev.prompt();
+      await ev.userChoice;
+    } catch (err) {
+      console.warn('Install prompt failed', err);
+    }
+    render();
+  },
   'export-backup': async (el) => {
     busy(el, true);
     try {

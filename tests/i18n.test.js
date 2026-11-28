@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DICTIONARIES } from '../js/i18n.js';
 
-const NS = ['nav','app','common','unit','errors','toast','calc','camera','result','isoSource','expMode','support','motion','lock','mode','light','suggest','warn','film','filmType','colorBalance','rollStatus','recip','loadFilm','library','cameras','cameraType','format','exposureMode','meter','compMethod','mount','lenses','lens','lensType','journal','shot','timer','settings','theme','backup','photo'];
+const NS = ['nav','app','common','unit','errors','toast','calc','camera','result','isoSource','expMode','support','motion','lock','mode','light','suggest','warn','film','filmType','colorBalance','rollStatus','recip','loadFilm','library','cameras','cameraType','format','exposureMode','meter','compMethod','mount','lenses','lens','lensType','journal','shot','timer','settings','theme','backup','photo','setup'];
 const dir = new URL('../js/', import.meta.url);
 const src = readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'i18n.js').map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n');
 
@@ -36,7 +36,8 @@ expand('mount', ['minolta-sr','pentax-k','m42','nikon-f','canon-fd','olympus-om'
 expand('lensType', ['prime','zoom']);
 expand('filmType', ['color-negative','bw','slide','cinema','other']);
 expand('colorBalance', ['daylight','tungsten']);
-expand('nav', ['calc','cameras','journal','library','settings']);
+expand('nav', ['calc','setup','cameras','journal','library','settings']);
+expand('film', ['type_color','type_bw']);
 
 test('all referenced keys exist in RU and EN', () => {
   for (const lang of ['ru', 'en']) {

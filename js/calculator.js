@@ -1,13 +1,12 @@
 // Exposure Calculator view (main screen).
-import { state, render, updateSettings, activeCamera, activeRollFor, selectedLens, focalFor, compatibleLenses, cameraName, lensName, lensShortName, visibleCameras, rollFilmName } from './state.js';
+import { state, updateSettings, activeCamera, activeRollFor, selectedLens, focalFor, compatibleLenses, cameraName, lensShortName } from './state.js';
 import { t } from './i18n.js';
-import { esc, icon, thumb, openSheet, $, toast } from './ui.js';
-import { calculateExposure, MODES, ND_FILTERS, SUBJECT_MOTION, maxApertureAt, availableApertures, hasManualShutter, hasAutoShutter, longestTimedSpeed, apertureValue } from './exposure.js';
-import { formatAperture, formatPickShutter, formatFixedShutter, formatContinuousShutter, formatDuration, formatThirds, formatStops, formatEV, formatISO, ISO_LIST, STANDARD_SHUTTERS } from './format.js';
-import { registerActions, registerChange, registerInput } from './actions.js';
-import { filmCardHTML, rollReciprocityModel } from './films.js';
-import { parseShutter } from './exposure.js';
-import { parseExposureExif, sceneEV100 } from './exif.js';
+import { esc, icon, $, toast, markPicking } from './ui.js';
+import { calculateExposure, MODES, maxApertureAt, hasAutoShutter, longestTimedSpeed, fastestTimedSpeed, trueTime } from './exposure.js';
+import { formatAperture, formatPickShutter, formatFixedShutter, formatContinuousShutter, formatDuration, formatThirds, formatStops } from './format.js';
+import { registerActions, registerChange } from './actions.js';
+import { filmLine, rollReciprocityModel } from './films.js';
+import { readExposureFromFile, sceneEV100 } from './exif.js';
 
 export const LIGHT_CONDITIONS = [
   { id: 'sun', ev: 15, min: 15, max: 15, icon: 'sun' },
@@ -25,19 +24,15 @@ export const LIGHT_CONDITIONS = [
 ];
 
 export function currentEV100(s = state.settings) {
-  if (s.manualEVEnabled && Number.isFinite(Number(s.manualEV))) return { ev: Number(s.manualEV), manual: true, condition: null, adj: 0 };
+  if (s.manualEVEnabled && s.photoMeter && Number.isFinite(Number(s.manualEV))) return { ev: Number(s.manualEV), manual: true, condition: null, adj: 0 };
   const c = LIGHT_CONDITIONS.find((x) => x.id === s.lightCondition) || LIGHT_CONDITIONS[0];
   return { ev: c.ev, manual: false, condition: c, adj: 0 };
 }
 
 export function resolveISO(camera, roll) {
-  const s = state.settings;
-  const ov = s.isoOverride;
-  if (ov && ov.iso > 0 && ov.cameraId === camera?.id && (ov.rollId || null) === (roll?.id || null)) {
-    return { iso: ov.iso, source: 'override' };
-  }
-  if (roll && roll.workingISO > 0) return { iso: roll.workingISO, source: roll.isoEstimated ? 'estimated' : 'roll' };
-  return { iso: s.manualISO > 0 ? s.manualISO : 200, source: roll ? 'unknown' : 'manual' };
+  if (roll && roll.workingISO > 0) return { iso: roll.workingISO, source: 'roll' };
+  const m = Number(state.settings.manualISO);
+  return { iso: m > 0 ? m : 200, source: roll ? 'unknown' : 'manual' };
 }
 
 // Gathers everything the engine needs from current state.
@@ -54,31 +49,15 @@ export function buildContext() {
   const lenses = compatibleLenses(camera);
   const curMax = maxApertureAt(lens, focal);
   const fasterLensAvailable = lenses.some((l) => l.id !== lens.id && maxApertureAt(l, l.focalLengthMin) < curMax - 0.05);
-  const lock = s.lock?.type && s.lock.type !== 'none' ? s.lock : null;
+  // The screen only offers light + shooting type, so everything else uses
+  // defaults (handheld, no filters, no locks) — old saved values are ignored.
   const result = calculateExposure({
     camera, lens, focalLength: focal, iso: iso.iso, ev100: ev.ev,
-    compensation: Number(s.compensation) || 0, ndStops: Number(s.ndStops) || 0,
-    mode, support: s.support, subjectMotion: s.subjectMotion, lock,
-    safetyFactor: Number(s.handheldSafetyFactor) || 1, fasterLensAvailable,
+    mode, support: 'handheld', subjectMotion: 'none', lock: null,
+    compensation: 0, ndStops: 0, safetyFactor: 1, fasterLensAvailable,
     reciprocityModel: rollReciprocityModel(roll),
   });
   return { camera, roll, lens, focal, iso, ev, mode, lenses, result };
-}
-
-// Extra (non-engine) notices from film state.
-function contextWarnings(ctx) {
-  const W = [];
-  const { roll, iso, ev, lens, camera, result } = ctx;
-  if (!roll) W.push({ code: 'noFilm', level: 'info', params: { iso: iso.iso } });
-  else if (roll.unknownFilm && !roll.workingISO) W.push({ code: 'filmIsoUnknown', level: 'danger', params: { iso: iso.iso } });
-  if (iso.source === 'override') W.push({ code: 'isoOverride', level: 'info', params: { iso: iso.iso, film: roll?.workingISO || '—' } });
-  if (lens?.generic) W.push({ code: 'genericLens', level: 'info' });
-  if (result?.autoExposure) W.push({ code: 'autoMeter', level: 'info' });
-  else if (camera?.hasLightMeter) W.push({ code: 'checkMeter', level: 'info' });
-  if (camera?.hasLightMeter && camera.meterType === 'ttl' && Number(state.settings.ndStops) > 0) W.push({ code: 'ttlFilter', level: 'info' });
-  if (!ev.manual) W.push({ code: 'exposureEstimated', level: 'info' });
-  else if (state.settings.photoMeter) W.push({ code: 'photoMetered', level: 'info' });
-  return W;
 }
 
 const fmtT = (v) => (v >= 1 ? formatDuration(v) : formatContinuousShutter(v));
@@ -118,7 +97,7 @@ function errorLine(err) {
   return `<div class="exp-error exp-error--${level}">${icon('warn')}<span>${esc(t('result.error', { stops: formatStops(err), dir }))}</span></div>`;
 }
 
-function handheldText(ctx) {
+export function handheldText(ctx) {
   const h = ctx.result?.handheld;
   if (!h) return '';
   if (!h.speed?.t) return t('result.handheldImpossible');
@@ -130,7 +109,7 @@ function handheldText(ctx) {
 // HTML builders
 // ---------------------------------------------------------------------------
 function resultHTML(ctx) {
-  const { result: r, camera, lens, focal, iso, ev, mode, roll } = ctx;
+  const { result: r, camera, lens, mode } = ctx;
   if (r.error) {
     return `<div class="card result"><div class="empty">${icon('warn')}<p>${esc(t(`result.err.${r.error}`))}</p></div></div>`;
   }
@@ -142,9 +121,7 @@ function resultHTML(ctx) {
   const apertureLabel = p.wideOpen && lens.constantAperture === false ? t('result.apertureWideOpen') : t('result.aperture');
   const apertureValue = formatAperture(p.N);
   const valueLen = Math.max(5, shutterValue.length, apertureValue.length); // one size for both numbers
-  const warnings = [...r.warnings, ...contextWarnings(ctx)];
-  const main = warnings.filter((w) => w.level !== 'info');
-  const infos = warnings.filter((w) => w.level === 'info');
+  const main = r.warnings.filter((w) => w.level !== 'info');
 
   let recipBlock = '';
   const rc = r.reciprocity;
@@ -153,24 +130,6 @@ function resultHTML(ctx) {
   }
   const longest = longestTimedSpeed(camera);
   const timerSec = rc?.status === 'corrected' && (rc.corrected > longest * 1.05 || bulb) ? rc.corrected : bulb ? p.t : null;
-  let advice = '';
-  if (r.compensationAdvice?.type === 'iso-dial') {
-    advice = `<p class="note">${icon('info')}<span>${esc(t('result.isoDialAdvice', { dial: r.compensationAdvice.dial, iso: iso.iso, ec: formatStops(Number(state.settings.compensation)) }))}${r.compensationAdvice.outOfRange ? ` ${esc(t('result.isoDialRange'))}` : ''}</span></p>`;
-  } else if (r.compensationAdvice?.type === 'dial') {
-    advice = `<p class="note">${icon('info')}<span>${esc(t('result.ecDialAdvice', { ec: formatStops(r.compensationAdvice.value) }))}</span></p>`;
-  }
-  const meta = [
-    [t('result.camera'), cameraName(camera)],
-    [t('result.lens'), lensShortName(lens)],
-    [t('result.focal'), `${focal} mm`],
-    [t('result.filmISO'), `${formatISO(iso.iso)} · ${t(`isoSource.${iso.source}`)}`],
-    [t('result.ev100'), `${formatEV(ev.ev)}${ev.manual ? ` · ${t('result.manualEV')}` : ''}`],
-    [t('result.target'), `${formatEV(r.evTarget)}`],
-    [t('result.mode'), t(`mode.${mode}.name`)],
-    [t('result.exposureMode'), exposureModeLabel(p, camera)],
-    [t('result.handheld'), handheldText(ctx)],
-  ];
-  if (camera.hasLightMeter && camera.compensation === 'iso-dial') meta.push([t('result.asaDial'), String(r.compensationAdvice?.type === 'iso-dial' ? r.compensationAdvice.dial : iso.iso)]);
 
   return `<div class="card result" aria-live="polite">
     <div class="result__head"><span class="result__mode">${esc(t(`mode.${mode}.name`))}</span><span class="result__kind">${esc(exposureModeLabel(p, camera))}</span></div>
@@ -181,281 +140,118 @@ function resultHTML(ctx) {
     ${errorLine(p.err)}
     ${auto ? `<p class="note note--auto">${icon('info')}<span>${esc(t('result.autoNote'))}</span></p>` : ''}
     ${recipBlock}
-    ${advice}
     ${main.length ? `<ul class="warns">${main.map(warningItem).join('')}</ul>` : ''}
-    ${r.suggestions.length ? `<div class="suggest"><span>${esc(t('result.suggestTitle'))}</span><ul>${r.suggestions.map((s) => `<li>${esc(t(`suggest.${s}`))}</li>`).join('')}</ul></div>` : ''}
+    ${r.handheldSafe ? `<p class="note">${icon('info')}<span>${esc(t('result.handheldSafeLine', { pair: pairText(r.handheldSafe.pick), stops: formatStops(r.handheldSafe.pick.err) }))}</span></p>` : ''}
+    ${r.suggestions.length ? `<div class="suggest"><span>${esc(t('result.suggestTitle'))}</span><ul>${r.suggestions.map((x) => `<li>${esc(t(`suggest.${x}`))}</li>`).join('')}</ul></div>` : ''}
     ${timerSec ? `<div class="result__actions"><button class="btn btn--grow" data-action="open-timer" data-seconds="${timerSec}">${icon('timer')}<span>${esc(t('result.timer', { t: fmtT(timerSec) }))}</span></button></div>` : ''}
-    <details class="result__details">
-      <summary>${esc(t('result.details'))}</summary>
-      <dl class="kv kv--compact">${meta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
-      ${infos.length ? `<ul class="warns warns--info">${infos.map(warningItem).join('')}</ul>` : ''}
-    </details>
   </div>`;
 }
 
-function altsHTML(ctx) {
+const pairText = (p) => `${p.kind === 'auto' ? '≈' : ''}${formatPickShutter(p)} · ${formatAperture(p.N)}`;
+
+// When every mode lands on the same pair, say why instead of looking broken.
+function modesSameNote(ctx) {
   const r = ctx.result;
-  if (!r || r.error) return '';
-  const rows = r.alternatives.map((a) => {
-    const shown = [...a.warnings.filter((w) => w.level !== 'info'), ...a.warnings.filter((w) => w.level === 'info')];
-    const top = shown.slice(0, 2).map((w) => warningText(w).title).join(' · ');
-    return `<button class="alt ${a.current ? 'is-current' : ''}" data-action="set-mode" data-mode="${a.mode}" data-fk="alt-${a.mode}">
-      <span class="alt__name">${esc(t(`mode.${a.mode}.name`))}</span>
-      <span class="alt__pair">${a.pick.kind === 'auto' ? '≈' : ''}${esc(formatPickShutter(a.pick))} · ${esc(formatAperture(a.pick.N))}${Math.abs(a.pick.err) >= 0.17 ? ` <em>${esc(formatStops(a.pick.err))}</em>` : ''}</span>
-      <span class="alt__desc">${esc(t(`mode.${a.mode}.short`))}</span>
-      ${top ? `<span class="alt__warn">${icon('warn')}${esc(top)}</span>` : ''}
-    </button>`;
-  });
-  if (r.handheldSafe) {
-    const h = r.handheldSafe.pick;
-    rows.unshift(`<div class="alt alt--safe">
-      <span class="alt__name">${esc(t('result.handheldSafe'))}</span>
-      <span class="alt__pair">${esc(formatPickShutter(h))} · ${esc(formatAperture(h.N))} <em>${esc(formatStops(h.err))}</em></span>
-      <span class="alt__desc">${esc(t('result.handheldSafeText'))}</span>
-    </div>`);
+  if (!r || r.error || r.alternatives.length < 2) return '';
+  if (new Set(r.alternatives.map((a) => pairText(a.pick))).size > 1) return '';
+  const p = r.primary;
+  const fastest = fastestTimedSpeed(ctx.camera);
+  let text;
+  if (fastest && p.tt <= trueTime(fastest) * 1.01) {
+    text = t('calc.modesSameBright', { camera: cameraName(ctx.camera), t: formatFixedShutter(fastest) });
+  } else if (p.N <= r.apertures[0].N + 0.01) {
+    text = t('calc.modesSameDark', { N: formatAperture(r.apertures[0].N) });
+  } else {
+    text = t('calc.modesSame');
   }
-  return `<section class="card"><h3 class="card__title">${esc(t('calc.alternatives'))}</h3><div class="alts">${rows.join('')}</div></section>`;
+  return `<p class="note">${icon('info')}<span>${esc(text)}</span></p>`;
 }
 
-function lightHTML(ctx) {
+function lightHTML() {
   const s = state.settings;
   const pm = s.manualEVEnabled ? s.photoMeter : null;
-  const manualOnly = s.manualEVEnabled && !pm;
   let status = '';
   if (pm) {
-    const time = new Intl.DateTimeFormat(document.documentElement.lang === 'en' ? 'en-GB' : 'ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(pm.at));
+    const time = new Intl.DateTimeFormat(document.documentElement.lang === 'en' ? 'en-GB' : 'ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(pm.takenAt || pm.at));
     const phoneShutter = pm.t ? (pm.t < 1 ? `1/${Math.round(1 / pm.t)}` : formatDuration(pm.t)) : '';
     const phone = [phoneShutter, pm.N ? formatAperture(pm.N) : '', pm.iso ? `ISO ${pm.iso}` : ''].filter(Boolean).join(' · ');
     status = `<div class="meter-status">${icon('camera')}<div><strong>${esc(t('photo.active', { time }))}</strong><span>${esc(t('photo.phoneSettings', { phone: phone || '—' }))}</span></div><button class="btn btn--sm btn--ghost" data-action="photo-meter-reset">${esc(t('photo.reset'))}</button></div>`;
-  } else if (manualOnly) {
-    status = `<div class="meter-status">${icon('info')}<div><strong>${esc(t('photo.manualActive'))}</strong><span>${esc(t('photo.manualHint'))}</span></div><button class="btn btn--sm btn--ghost" data-action="photo-meter-reset">${esc(t('photo.reset'))}</button></div>`;
   }
   return `<section class="card">
     <h3 class="card__title">${esc(t('calc.light'))}</h3>
-    <label class="btn btn--primary btn--block photo-btn">${icon('camera')}<span>${esc(t('photo.button'))}</span>
-      <input type="file" accept="image/*" capture="environment" hidden data-on-change="photo-meter">
-    </label>
-    <p class="hint hint--center">${esc(t('photo.hint'))}</p>
-    ${status}
-    <p class="light-or">${esc(t('photo.orPick'))}</p>
-    <div class="light-grid ${s.manualEVEnabled ? 'is-dim' : ''}">
+    <div class="light-grid ${pm ? 'is-dim' : ''}">
       ${LIGHT_CONDITIONS.map((c) => {
-        const active = !s.manualEVEnabled && s.lightCondition === c.id;
+        const active = !pm && s.lightCondition === c.id;
         return `<button class="light ${active ? 'is-active' : ''}" data-action="set-light" data-id="${c.id}" aria-pressed="${active}" data-fk="light-${c.id}">
           <span class="light__icon" aria-hidden="true">${icon(c.icon)}</span>
           <span class="light__name">${esc(t(`light.${c.id}.name`))}</span>
         </button>`;
       }).join('')}
     </div>
+    <p class="light-or">${esc(t('photo.orMeter'))}</p>
+    <label class="btn btn--block photo-btn ${pm ? 'btn--primary' : ''}">${icon('camera')}<span>${esc(t('photo.button'))}</span>
+      <input type="file" accept="image/*" data-on-change="photo-meter" tabindex="-1">
+    </label>
+    ${status || `<ol class="photo-steps"><li>${esc(t('photo.step1'))}</li><li>${esc(t('photo.step2'))}</li></ol>`}
   </section>`;
 }
 
 function modeHTML(ctx) {
-  return `<section class="card">
-    <h3 class="card__title">${esc(t('calc.mode'))}</h3>
+  const picks = Object.fromEntries((ctx.result?.alternatives || []).map((a) => [a.mode, a.pick]));
+  return `<h3 class="card__title">${esc(t('calc.mode'))}</h3>
     <div class="mode-grid" role="radiogroup" aria-label="${esc(t('calc.mode'))}">
-      ${MODES.map((m) => `<button class="chip ${ctx.mode === m ? 'is-active' : ''}" role="radio" aria-checked="${ctx.mode === m}" data-action="set-mode" data-mode="${m}" data-fk="mode-${m}">${esc(t(`mode.${m}.name`))}</button>`).join('')}
+      ${MODES.map((m) => {
+        const p = picks[m];
+        const off = p && Math.abs(p.err) >= 0.35 ? ` <em>${esc(formatStops(p.err))}</em>` : '';
+        return `<button class="mode-opt ${ctx.mode === m ? 'is-active' : ''}" role="radio" aria-checked="${ctx.mode === m}" data-action="set-mode" data-mode="${m}" data-fk="mode-${m}">
+          <span class="mode-opt__name">${esc(t(`mode.${m}.name`))}</span>
+          <span class="mode-opt__pair">${p ? `${esc(pairText(p))}${off}` : '—'}</span>
+        </button>`;
+      }).join('')}
     </div>
     <p class="hint">${esc(t(`mode.${ctx.mode}.desc`))}</p>
-  </section>`;
-}
-
-function lensHTML(ctx) {
-  const { lens, lenses, focal, camera, result } = ctx;
-  let list;
-  if (!lenses.length) {
-    list = `<div class="empty empty--inline"><p>${esc(t('calc.noLens', { camera: cameraName(camera) }))}</p>
-      <button class="btn btn--sm" data-action="add-lens" data-camera="${esc(camera.id)}">${icon('plus')}<span>${esc(t('lenses.add'))}</span></button></div>`;
-  } else {
-    list = `<div class="lens-pick">${lenses.map((l) => {
-      const on = l.id === lens.id;
-      const range = l.focalLengthMax > l.focalLengthMin ? `${l.focalLengthMin}–${l.focalLengthMax} mm` : `${l.focalLengthMin} mm`;
-      return `<button class="lens-opt ${on ? 'is-active' : ''}" data-action="set-lens" data-lens="${esc(l.id)}" aria-pressed="${on}" data-fk="lens-${esc(l.id)}">
-        <span class="radio" aria-hidden="true"></span>
-        <span><strong>${esc(l.model)}</strong><small>${esc(range)} · ${esc(formatAperture(l.apertureMinFNumber))}–${esc(formatAperture(l.apertureMaxFNumber).replace('f/', ''))}</small></span>
-      </button>`;
-    }).join('')}</div>`;
-  }
-  const zoom = lens.focalLengthMax > lens.focalLengthMin;
-  const optional = (lens.optionalApertureStops || []).filter((n) => !lens.apertureStops.includes(n));
-  return `<section class="card">
-    <h3 class="card__title">${esc(t('calc.lens'))}</h3>
-    ${list}
-    <p class="focal__hand" data-handheld>${icon('info')}<span>${esc(t('calc.handheldLine', { t: handheldText(ctx) }))}</span></p>
-    ${zoom ? `<p class="hint">${esc(t('calc.zoomNote', { focal }))}</p>` : ''}
-    ${optional.length && !lens.generic ? `<p class="hint">${esc(t('calc.optionalStops', { stops: optional.map(formatAperture).join(', ') }))} <button class="link" data-action="edit-lens" data-lens="${esc(lens.id)}">${esc(t('common.edit'))}</button></p>` : ''}
-  </section>`;
-}
-
-function advancedHTML(ctx) {
-  const s = state.settings;
-  const { camera, lens, focal, iso, roll } = ctx;
-  const ec = Math.round((Number(s.compensation) || 0) * 3);
-  const lock = s.lock || { type: 'none' };
-  let lockOptions = '';
-  if (lock.type === 'shutter') {
-    const speeds = hasManualShutter(camera) ? camera.shutterSpeeds : STANDARD_SHUTTERS.map(parseShutter).filter((v) => v >= (camera.minShutterTime || 0) && v <= (camera.maxShutterTime || 30));
-    lockOptions = `<select data-on-change="lock-value" aria-label="${esc(t('calc.lockShutter'))}">${speeds.map((v) => `<option value="${v}" ${Math.abs(v - lock.value) < 1e-9 ? 'selected' : ''}>${esc(formatFixedShutter(v))}</option>`).join('')}</select>`;
-  } else if (lock.type === 'aperture') {
-    const aps = availableApertures(lens, focal);
-    lockOptions = `<select data-on-change="lock-value" aria-label="${esc(t('calc.lockAperture'))}">${aps.map((a) => `<option value="${a.N}" ${Math.abs(a.N - lock.value) < 1e-9 ? 'selected' : ''}>${esc(formatAperture(a.N))}</option>`).join('')}</select>`;
-  }
-  const filmISO = roll?.workingISO;
-  const isoOptions = [...new Set([...ISO_LIST, iso.iso, ...(filmISO ? [filmISO] : [])])].sort((a, b) => a - b);
-  return `<details class="card adv" ${s.advancedOpen ? 'open' : ''} data-on-toggle>
-    <summary class="card__title">${esc(t('calc.advanced'))}<span class="adv__sum">${esc(advSummary(ctx))}</span></summary>
-    <div class="adv__body">
-      <div class="field"><label>${esc(t('calc.manualEV'))}</label>
-        <div class="row">
-          <button class="icon-btn" data-action="manual-ev-step" data-step="-1" aria-label="−⅓ EV">${icon('minus')}</button>
-          <input class="ev-input" type="number" step="0.1" inputmode="decimal" value="${esc(Math.round(Number(currentEV100().ev) * 100) / 100)}" data-on-change="manual-ev" aria-label="EV100" data-fk="manual-ev">
-          <button class="icon-btn" data-action="manual-ev-step" data-step="1" aria-label="+⅓ EV">${icon('plus')}</button>
-        </div>
-        <p class="hint">${esc(t('calc.manualEVHint'))}</p>
-      </div>
-      <div class="field"><span class="label">${esc(t('calc.support'))}</span>
-        <div class="seg">${['handheld', 'tripod'].map((v) => `<button class="seg__btn ${s.support === v ? 'is-active' : ''}" data-action="set-setting" data-key="support" data-value="${v}" aria-pressed="${s.support === v}">${esc(t(`support.${v}`))}</button>`).join('')}</div>
-      </div>
-      <div class="field"><label>${esc(t('calc.motion'))}</label>
-        <select data-on-change="set-setting-select" data-key="subjectMotion">${Object.keys(SUBJECT_MOTION).map((k) => `<option value="${k}" ${s.subjectMotion === k ? 'selected' : ''}>${esc(t(`motion.${k}`))}</option>`).join('')}</select>
-      </div>
-      <div class="field"><label>${esc(t('calc.compensation'))}: <strong data-ec-value>${esc(formatStops(ec / 3))}</strong></label>
-        <input type="range" min="-9" max="9" step="1" value="${ec}" data-on-input="ec-input" data-on-change="ec-change" aria-label="${esc(t('calc.compensation'))}" data-fk="ec">
-        <div class="range-scale"><span>−3</span><span>0</span><span>+3</span></div>
-      </div>
-      <div class="field"><label>${esc(t('calc.nd'))}</label>
-        <select data-on-change="set-nd">${ND_FILTERS.map((f) => `<option value="${f.stops}" ${Number(s.ndStops) === f.stops ? 'selected' : ''}>${esc(f.stops ? `${f.label} (−${f.stops} EV)` : t('calc.noFilter'))}</option>`).join('')}</select>
-      </div>
-      <div class="field"><label>${esc(t('calc.isoCalc'))}</label>
-        <div class="row">
-          <select data-on-change="set-iso" aria-label="ISO">
-            ${isoOptions.map((v) => `<option value="${v}" ${v === iso.iso ? 'selected' : ''}>ISO ${v}${filmISO === v ? ` · ${esc(t('calc.filmISO'))}` : ''}</option>`).join('')}
-            <option value="custom">${esc(t('calc.customISO'))}</option>
-          </select>
-          ${iso.source === 'override' ? `<button class="btn btn--sm btn--ghost" data-action="reset-iso">${esc(t('calc.useFilmISO'))}</button>` : ''}
-        </div>
-        <p class="hint">${esc(roll ? t('calc.isoOverrideHint') : t('calc.isoManualHint'))}</p>
-      </div>
-      <div class="field"><span class="label">${esc(t('calc.lock'))}</span>
-        <div class="seg">${['none', 'shutter', 'aperture'].map((v) => `<button class="seg__btn ${lock.type === v ? 'is-active' : ''}" data-action="set-lock" data-type="${v}" aria-pressed="${lock.type === v}">${esc(t(`lock.${v}`))}</button>`).join('')}</div>
-        ${lockOptions}
-        ${lock.type === 'shutter' && !hasManualShutter(camera) ? `<p class="hint">${esc(t('calc.lockEmulated'))}</p>` : ''}
-      </div>
-    </div>
-  </details>`;
-}
-
-function advSummary(ctx) {
-  const s = state.settings;
-  const parts = [t(`support.${s.support}`)];
-  if (Number(s.compensation)) parts.push(formatStops(Number(s.compensation)));
-  if (Number(s.ndStops)) parts.push(`ND −${s.ndStops}`);
-  if (s.subjectMotion !== 'none') parts.push(t(`motion.${s.subjectMotion}`));
-  if (s.lock?.type && s.lock.type !== 'none') parts.push(t(`lock.${s.lock.type}`));
-  return parts.join(' · ');
+    ${modesSameNote(ctx)}`;
 }
 
 export function renderCalculator(root) {
   const ctx = buildContext();
   if (!ctx.camera) {
-    root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.calc'))}</h1></div>
-      <div class="card empty"><p>${esc(t('calc.noCamera'))}</p><button class="btn btn--primary" data-action="add-camera">${icon('plus')}<span>${esc(t('cameras.add'))}</span></button></div>`;
+    root.innerHTML = `<div class="card empty"><p>${esc(t('calc.noCamera'))}</p></div>`;
     return;
   }
-  const cam = ctx.camera;
-  const capability = hasAutoShutter(cam)
-    ? t('camera.capAuto', { min: formatFixedShutter(cam.minShutterTime), max: formatFixedShutter(cam.maxShutterTime) })
-    : hasManualShutter(cam)
-      ? t('camera.capManual', { min: formatFixedShutter(Math.min(...cam.shutterSpeeds)), max: formatFixedShutter(Math.max(...cam.shutterSpeeds)) })
-      : '';
   root.innerHTML = `
-    <div class="calc-top">
-      <button class="cam-picker" data-action="pick-camera" aria-haspopup="dialog" data-fk="cam-picker">
-        <span class="cam-picker__name">${esc(cameraName(cam))} ${icon('chevron')}</span>
-        <span class="cam-picker__sub">${esc(capability)}${cam.supportsBulb ? ' · B' : ''}</span>
-      </button>
-      <span class="iso-pill" title="${esc(t('result.filmISO'))}">${esc(formatISO(ctx.iso.iso))}</span>
-    </div>
-    <section class="card card--film">${filmCardHTML(cam)}</section>
+    <a class="ctx-line" href="#setup" data-fk="ctx-line">
+      <span class="ctx-line__text"><strong>${esc(cameraName(ctx.camera))} · ${esc(lensShortName(ctx.lens))}</strong><span>${esc(filmLine(ctx.camera))}</span></span>
+      ${icon('chevronRight')}
+    </a>
     <div id="calc-result">${resultHTML(ctx)}</div>
-    ${lightHTML(ctx)}
-    ${modeHTML(ctx)}
-    ${lensHTML(ctx)}
-    ${advancedHTML(ctx)}
-    <div id="calc-alts">${altsHTML(ctx)}</div>
+    ${lightHTML()}
+    <section class="card" id="calc-modes">${modeHTML(ctx)}</section>
   `;
-  const adv = root.querySelector('details.adv');
-  adv?.addEventListener('toggle', () => updateSettings({ advancedOpen: adv.open }, { rerender: false }));
 }
 
-// Lightweight refresh while dragging sliders (keeps the input under the finger).
-function refreshResultOnly() {
-  const ctx = buildContext();
-  if (!ctx.camera) return;
-  const res = $('#calc-result');
-  const alts = $('#calc-alts');
-  if (res) res.innerHTML = resultHTML(ctx);
-  if (alts) alts.innerHTML = altsHTML(ctx);
-  const fv = $('[data-focal-value]');
-  if (fv) fv.textContent = `${ctx.focal} mm`;
-  const hh = $('[data-handheld] span');
-  if (hh) hh.textContent = handheldText(ctx);
-  const ecv = $('[data-ec-value]');
-  if (ecv) ecv.textContent = formatStops(Number(state.settings.compensation) || 0);
+function ageText(min) {
+  if (min < 90) return t('photo.ageMin', { n: Math.round(min) });
+  if (min < 48 * 60) return t('photo.ageHours', { n: Math.round(min / 60) });
+  return t('photo.ageDays', { n: Math.round(min / 1440) });
 }
 
-// ---------------------------------------------------------------------------
-// Camera picker
-// ---------------------------------------------------------------------------
-function openCameraPicker() {
-  const cams = visibleCameras();
-  const active = activeCamera();
-  const body = `<div class="pick-list">${cams.map((c) => {
-    const roll = activeRollFor(c.id);
-    const lens = selectedLens(c);
-    return `<button class="pick ${c.id === active?.id ? 'is-active' : ''}" data-action="choose-camera" data-camera="${esc(c.id)}">
-      ${thumb(c.image, 'camera', null, 'thumb--sm')}
-      <span class="pick__text"><strong>${esc(cameraName(c))}</strong>
-      <small>${esc(roll ? `${rollFilmName(roll)} · ${roll.exposuresTaken}/${roll.totalExposures}` : t('film.noneTitle'))}</small>
-      <small>${esc(lensName(lens))}</small></span>
-      ${c.id === active?.id ? icon('check') : ''}
-    </button>`;
-  }).join('')}</div>
-  <button class="btn btn--ghost btn--block" data-action="go" data-route="cameras">${esc(t('calc.manageCameras'))}</button>`;
-  openSheet({
-    title: t('calc.chooseCamera'),
-    body,
-    onMount: (el, close) => el.addEventListener('click', (e) => { if (e.target.closest('[data-action="choose-camera"],[data-action="go"]')) setTimeout(close, 0); }),
-  });
-}
+// While the system photo picker is open the page may count as hidden; keep the
+// service worker from swapping versions (and reloading) under the picker.
+document.addEventListener('click', (e) => { if (e.target.closest?.('.photo-btn')) markPicking(true); }, true);
 
 // ---------------------------------------------------------------------------
 // Event handlers
 // ---------------------------------------------------------------------------
 registerActions({
-  'pick-camera': () => openCameraPicker(),
   'choose-camera': (el) => updateSettings({ activeCameraId: el.dataset.camera }),
   'set-light': (el) => updateSettings({ lightCondition: el.dataset.id, manualEVEnabled: false, photoMeter: null }),
   'photo-meter-reset': () => updateSettings({ manualEVEnabled: false, photoMeter: null }),
-  'manual-ev-step': (el) => {
-    const v = Math.round((Number(currentEV100().ev) + Number(el.dataset.step) / 3) * 3) / 3;
-    updateSettings({ manualEV: Math.max(-6, Math.min(21, v)), manualEVEnabled: true, photoMeter: null });
-  },
   'set-mode': (el) => updateSettings({ preferredExposureMode: el.dataset.mode }),
   'set-lens': (el) => {
     const cam = activeCamera();
-    updateSettings({ lensSelectionByCamera: { ...state.settings.lensSelectionByCamera, [cam.id]: el.dataset.lens }, lock: state.settings.lock?.type === 'aperture' ? { type: 'none', value: null } : state.settings.lock });
+    updateSettings({ lensSelectionByCamera: { ...state.settings.lensSelectionByCamera, [cam.id]: el.dataset.lens } });
   },
-  'set-setting': (el) => updateSettings({ [el.dataset.key]: el.dataset.value }),
-  'set-lock': (el) => {
-    const type = el.dataset.type;
-    const ctx = buildContext();
-    let value = null;
-    if (type === 'shutter') value = ctx.result?.primary?.kind === 'fixed' ? ctx.result.primary.t : (hasManualShutter(ctx.camera) ? ctx.camera.shutterSpeeds.find((v) => Math.abs(v - 1 / 125) < 1e-9) || ctx.camera.shutterSpeeds[0] : 1 / 125);
-    if (type === 'aperture') value = ctx.result?.primary?.N || 8;
-    updateSettings({ lock: { type, value } });
-  },
-  'reset-iso': () => updateSettings({ isoOverride: null }),
   'open-timer': async (el) => {
     const { openTimer } = await import('./timer.js');
     openTimer(Number(el.dataset.seconds));
@@ -463,60 +259,31 @@ registerActions({
 });
 
 registerChange({
-  'manual-ev': (el) => {
-    const v = Number(String(el.value).replace(',', '.'));
-    if (Number.isFinite(v)) updateSettings({ manualEV: Math.max(-6, Math.min(21, v)), manualEVEnabled: true, photoMeter: null });
-  },
   'photo-meter': async (el) => {
+    markPicking(false);
     const file = el.files?.[0];
     el.value = '';
     if (!file) return;
     let meta = null;
     try {
-      meta = parseExposureExif(await file.arrayBuffer());
+      meta = await readExposureFromFile(file);
     } catch (e) {
       console.warn('EXIF read failed', e);
     }
     const ev = sceneEV100(meta);
     if (!Number.isFinite(ev)) {
-      toast(t('photo.noData'), 'error', { duration: 6000 });
+      toast(t('photo.noData'), 'error', { duration: 12000 });
       return;
     }
     const rounded = Math.round(ev * 3) / 3;
     updateSettings({
       manualEVEnabled: true,
       manualEV: Math.max(-6, Math.min(21, rounded)),
-      photoMeter: { at: new Date().toISOString(), ev: rounded, t: meta.exposureTime, N: meta.fNumber, iso: meta.iso, bias: meta.exposureBias || 0, model: meta.model || '' },
+      photoMeter: { at: new Date().toISOString(), takenAt: meta.takenAt || null, ev: rounded, t: meta.exposureTime, N: meta.fNumber, iso: meta.iso, bias: meta.exposureBias || 0, model: meta.model || '' },
     });
-    toast(t('photo.done'));
+    const ageMin = meta.takenAt ? (Date.now() - Date.parse(meta.takenAt)) / 60000 : 0;
+    if (ageMin > 30) toast(t('photo.old', { age: ageText(ageMin) }), 'info', { duration: 8000 });
+    else toast(t('photo.done'));
     $('#calc-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   },
-  'ec-change': () => render(),
-  'set-setting-select': (el) => updateSettings({ [el.dataset.key]: el.value }),
-  'set-nd': (el) => updateSettings({ ndStops: Number(el.value) || 0 }),
-  'set-iso': (el) => {
-    const ctx = buildContext();
-    let iso = Number(el.value);
-    if (el.value === 'custom') {
-      const raw = prompt(t('calc.customISOPrompt'), String(ctx.iso.iso));
-      iso = Number(String(raw || '').replace(',', '.'));
-      if (!(iso > 0)) { toast(t('calc.isoInvalid'), 'error'); render(); return; }
-    }
-    if (ctx.roll) {
-      if (ctx.roll.workingISO === iso) updateSettings({ isoOverride: null });
-      else updateSettings({ isoOverride: { cameraId: ctx.camera.id, rollId: ctx.roll.id, iso } });
-    } else {
-      updateSettings({ manualISO: iso, isoOverride: null });
-    }
-  },
-  'lock-value': (el) => updateSettings({ lock: { ...state.settings.lock, value: Number(el.value) } }),
 });
-
-registerInput({
-  'ec-input': (el) => {
-    updateSettings({ compensation: Number(el.value) / 3 }, { rerender: false });
-    refreshResultOnly();
-  },
-});
-
-export { apertureValue };

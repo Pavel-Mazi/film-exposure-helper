@@ -290,7 +290,9 @@ function exposureTier(cands, tol = 0.17) {
 }
 
 function landscapePenalty(av) {
-  if (av >= 6 - 0.01 && av <= 7 + 0.01) return 0; // f/8 – f/11
+  // f/11 first, f/8 a close second (keeps Landscape distinct from Balanced,
+  // which centres on f/8, whenever the light allows it).
+  if (av >= 6 - 0.01 && av <= 7 + 0.01) return 0.3 * (7 - av); // f/8 – f/11
   if (av < 6) return 1.5 * (6 - av); // wider than f/8
   if (av <= 8) return av - 7; // f/16
   return 1 + 2 * (av - 8); // f/22+: diffraction

@@ -1,7 +1,7 @@
 // Bootstrap: restore saved state first, then render. Hash-based routing.
 import { state, setRenderer, render, refresh, updateSettings } from './state.js';
 import { t, setLanguage } from './i18n.js';
-import { esc, icon, toast, hydrateImages, closeAllSheets } from './ui.js';
+import { esc, icon, toast, hydrateImages, closeAllSheets, isPicking } from './ui.js';
 import { initActions, registerActions } from './actions.js';
 import { openDB, loadSettings, saveSettings, seedIfNeeded, uid } from './storage.js';
 import { normalizeCamera, normalizeLens, normalizeFilm, cameraFromCatalog, lensFromCatalog } from './catalog.js';
@@ -10,11 +10,17 @@ import { renderCameras } from './cameras.js';
 import { lensesHTML } from './lenses.js';
 import { filmLibraryHTML } from './films.js';
 import { renderJournal } from './journal.js';
-import { renderSettings, applyTheme } from './settings.js';
+import { applyTheme } from './settings.js';
+import { renderSetup } from './setup.js';
 import './timer.js';
 
-const ROUTES = ['calc', 'cameras', 'journal', 'library', 'settings'];
-const NAV_ICONS = { calc: 'exposure', cameras: 'camera', journal: 'journal', library: 'library', settings: 'settings' };
+// Two screens in the bottom bar: the light meter and the camera (lens, film,
+// app settings). Older pages still open by address but have no button.
+const ROUTES = ['calc', 'setup', 'cameras', 'journal', 'library'];
+const NAV_ROUTES = ['calc', 'setup'];
+const NAV_ICONS = { calc: 'aperture', setup: 'camera' };
+const NAV_PARENT = { cameras: 'setup', library: 'setup', journal: 'setup' };
+const ROUTE_ALIASES = { settings: 'setup' };
 
 async function loadCatalogs() {
   const get = async (path) => {
@@ -32,13 +38,18 @@ async function loadCatalogs() {
 
 function renderNav() {
   const nav = document.getElementById('nav');
-  nav.innerHTML = ROUTES.map((r) => `<a href="#${r}" class="nav__item ${state.route === r ? 'is-active' : ''}" ${state.route === r ? 'aria-current="page"' : ''}>
+  const current = NAV_PARENT[state.route] || state.route;
+  nav.innerHTML = NAV_ROUTES.map((r) => `<a href="#${r}" class="nav__item ${current === r ? 'is-active' : ''}" ${state.route === r ? 'aria-current="page"' : ''}>
     ${icon(NAV_ICONS[r])}<span>${esc(t(`nav.${r}`))}</span></a>`).join('');
+}
+
+export function backLinkHTML() {
+  return `<a class="back-link" href="#setup">${icon('chevronLeft')}<span>${esc(t('nav.setup'))}</span></a>`;
 }
 
 function renderLibrary(root) {
   const tab = state.ui.libraryTab;
-  root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.library'))}</h1></div>
+  root.innerHTML = `${backLinkHTML()}<div class="view-head"><h1>${esc(t('nav.library'))}</h1></div>
     <div class="seg seg--wide" role="tablist">
       <button class="seg__btn ${tab === 'lenses' ? 'is-active' : ''}" data-action="library-tab" data-tab="lenses" role="tab" aria-selected="${tab === 'lenses'}">${esc(t('library.lenses'))}</button>
       <button class="seg__btn ${tab === 'films' ? 'is-active' : ''}" data-action="library-tab" data-tab="films" role="tab" aria-selected="${tab === 'films'}">${esc(t('library.films'))}</button>
@@ -54,7 +65,7 @@ function renderApp() {
   const caret = document.activeElement?.selectionStart;
   renderNav();
   document.title = `${t(`nav.${state.route}`)} · Exposure Helper`;
-  ({ calc: renderCalculator, cameras: renderCameras, journal: renderJournal, library: renderLibrary, settings: renderSettings })[state.route](view);
+  ({ calc: renderCalculator, setup: renderSetup, cameras: renderCameras, journal: renderJournal, library: renderLibrary })[state.route](view);
   hydrateImages(view);
   if (fk) {
     const el = view.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
@@ -66,7 +77,8 @@ function renderApp() {
 }
 
 function onRoute() {
-  const r = (location.hash || '#calc').slice(1);
+  const raw = (location.hash || '#calc').slice(1);
+  const r = ROUTE_ALIASES[raw] || raw;
   const next = ROUTES.includes(r) ? r : 'calc';
   const changed = next !== state.route;
   state.route = next;
@@ -98,7 +110,7 @@ function registerServiceWorker() {
     // Not tapped? Apply the update quietly when the app goes to the background,
     // so the next time it is opened it is already the new version.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden' && reg.waiting && navigator.serviceWorker.controller) {
+      if (document.visibilityState === 'hidden' && reg.waiting && navigator.serviceWorker.controller && !isPicking()) {
         reg.waiting.postMessage({ type: 'SKIP_WAITING' });
       }
     });

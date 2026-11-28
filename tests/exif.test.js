@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { parseExposureExif, sceneEV100 } from '../js/exif.js';
+import { parseExposureExif, sceneEV100, exifDate, readExposureFromFile } from '../js/exif.js';
 
 const load = (f) => {
   const b = readFileSync(new URL(`./fixtures/${f}`, import.meta.url));
@@ -36,4 +36,20 @@ test('falls back to the APEX brightness value', () => {
 test('a file without EXIF returns null', () => {
   assert.equal(parseExposureExif(new Uint8Array([0xff, 0xd8, 0xff, 0xd9]).buffer), null);
   assert.equal(sceneEV100(null), null);
+});
+
+test('photo time: EXIF date with and without a time-zone offset', () => {
+  assert.equal(exifDate('2026:11:28 14:32:05', '+03:00'), '2026-11-28T11:32:05.000Z');
+  assert.equal(exifDate('2026:11:28 14:32:05'), new Date(2026, 10, 28, 14, 32, 5).toISOString());
+  assert.equal(exifDate(''), null);
+  assert.equal(exifDate('garbage'), null);
+});
+
+test('reads EXIF from the head of a large file (photo data after it is ignored)', async () => {
+  const head = new Uint8Array(load('phone.jpg'));
+  const big = new Blob([head, new Uint8Array(2 * 1024 * 1024)]);
+  const m = await readExposureFromFile(big);
+  assert.equal(m.iso, 50);
+  const none = await readExposureFromFile(new Blob([new Uint8Array(600 * 1024)]));
+  assert.equal(none, null);
 });

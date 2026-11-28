@@ -28,7 +28,8 @@ export function renderCameras(root) {
     .filter((c) => (showArchived ? true : !c.archivedAt))
     .sort((a, b) => (a.archivedAt ? 1 : 0) - (b.archivedAt ? 1 : 0) || (a.createdAt || '').localeCompare(b.createdAt || ''));
   const archivedCount = state.cameras.filter((c) => c.archivedAt).length;
-  root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.cameras'))}</h1>
+  root.innerHTML = `<a class="back-link" href="#setup">${icon('chevronLeft')}<span>${esc(t('nav.setup'))}</span></a>
+    <div class="view-head"><h1>${esc(t('nav.cameras'))}</h1>
       <button class="btn btn--primary btn--sm" data-action="add-camera">${icon('plus')}<span>${esc(t('cameras.add'))}</span></button></div>
     ${list.length ? `<div class="cards">${list.map(cameraCardHTML).join('')}</div>` : `<div class="card empty">${icon('camera')}<p>${esc(t('cameras.empty'))}</p></div>`}
     ${archivedCount ? `<button class="btn btn--ghost btn--block" data-action="toggle-archived-cameras">${esc(showArchived ? t('cameras.hideArchived') : t('cameras.showArchived', { n: archivedCount }))}</button>` : ''}`;
@@ -48,7 +49,7 @@ function cameraCardHTML(c) {
       </div>
     </header>
     <p class="cam-card__lens">${icon('lens', 'ico--inline')}<span>${esc(lensName(lens))}</span></p>
-    ${c.archivedAt ? '' : filmCardHTML(c, { compact: true })}
+    ${c.archivedAt ? '' : filmCardHTML(c)}
     <div class="cam-card__actions">
       ${c.archivedAt ? '' : `<button class="btn btn--sm ${active ? 'btn--active' : 'btn--primary'}" data-action="use-camera" data-camera="${esc(c.id)}">${icon(active ? 'check' : 'exposure')}<span>${esc(active ? t('cameras.inUse') : t('cameras.use'))}</span></button>
       <button class="btn btn--sm" data-action="change-lens" data-camera="${esc(c.id)}">${icon('lens')}<span>${esc(t('cameras.changeLens'))}</span></button>`}

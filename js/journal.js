@@ -32,7 +32,8 @@ export function renderJournal(root) {
       </div>`
     : '';
 
-  root.innerHTML = `<div class="view-head"><h1>${esc(t('nav.journal'))}</h1></div>
+  root.innerHTML = `<a class="back-link" href="#setup">${icon('chevronLeft')}<span>${esc(t('nav.setup'))}</span></a>
+    <div class="view-head"><h1>${esc(t('nav.journal'))}</h1></div>
     ${state.rolls.length
       ? `${chips}<div class="roll-list">${list.map(rollRowHTML).join('')}</div>`
       : `<div class="card empty">${icon('journal')}<p>${esc(t('journal.empty'))}</p></div>`}`;

@@ -4,7 +4,7 @@ import { t, tl } from './i18n.js';
 import { esc, icon, thumb, openSheet, confirmAction, toast, field, selectField, textareaField, imageField, bindImageFields, collectImages, formData, numOrNull, busy, $, $$ } from './ui.js';
 import { formatDate, formatThirds, formatStops } from './format.js';
 import { registerActions, registerChange, registerInput, errorMessage } from './actions.js';
-import { replaceActiveRoll, closeActiveRoll, newRollDraft } from './rolls.js';
+import { replaceActiveRoll, closeActiveRoll, newRollDraft, updateRoll, todayDate } from './rolls.js';
 import { defaultWorkingISO, normalizeFilm } from './catalog.js';
 import { put, del, uid, nowISO, saveImage, requestPersistence } from './storage.js';
 import { reciprocity } from './exposure.js';
@@ -33,170 +33,215 @@ export function filmSnapshot(f) {
 }
 
 // ---------------------------------------------------------------------------
-// Loaded film card: which film is in the camera, its ISO and when it was loaded
+// Film in the camera: brand (searchable list), ISO, colour / B&W, frames and
+// the date it was loaded. One current roll per camera; every change is saved
+// at once, so there is no form to submit.
 // ---------------------------------------------------------------------------
-export function filmCardHTML(camera, { compact = false } = {}) {
-  if (!camera) return '';
-  const roll = activeRollFor(camera.id);
-  if (!roll) {
-    return `<div class="film-card film-card--empty">
-      <div class="film-card__row">
-        <div class="film-card__icon">${icon('film')}</div>
-        <div class="film-card__main">
-          <div class="film-card__title">${esc(t('film.notSet'))}</div>
-          ${compact ? '' : `<div class="film-card__sub">${esc(t('film.notSetText'))}</div>`}
-        </div>
-        <button class="btn btn--sm btn--primary" data-action="load-film" data-camera="${esc(camera.id)}">${icon('plus')}<span>${esc(t('film.set'))}</span></button>
-      </div>
-    </div>`;
+// [name, search aliases]. Ordered by how often people shoot them.
+export const FILM_BRANDS = [
+  ['Kodak', 'кодак kodak'],
+  ['Fujifilm', 'фуджи фудзи фуджифильм fuji'],
+  ['Ilford', 'илфорд ильфорд'],
+  ['Kentmere', 'кентмир кентмер'],
+  ['Foma', 'фома fomapan фомапан'],
+  ['Lomography', 'ломография ломо lomo'],
+  ['CineStill', 'синестил синестилл cinestill'],
+  ['Harman', 'харман phoenix феникс'],
+  ['Agfa', 'агфа agfaphoto vista'],
+  ['Rollei', 'роллей роллеи'],
+  ['ORWO', 'орво'],
+  ['Свема', 'svema свема'],
+  ['Тасма', 'tasma тасма'],
+  ['Silberra', 'зильберра сильберра'],
+  ['Adox', 'адокс'],
+  ['Bergger', 'бергер'],
+  ['Ferrania', 'феррания'],
+  ['Shanghai', 'шанхай'],
+  ['Lucky', 'лаки'],
+  ['Kosmo Foto', 'космо фото kosmo'],
+  ['Santa Color', 'санта колор'],
+  ['Dubblefilm', 'даблфилм дубл'],
+  ['Kono', 'коно'],
+  ['Film Washi', 'washi васи ваши'],
+  ['Reflx Lab', 'рефлекс лаб reflx'],
+  ['Yodica', 'йодика'],
+  ['JCH StreetPan', 'streetpan стритпан jch'],
+  ['Konica', 'коника centuria'],
+];
+const QUICK_FRAMES = [12, 24, 36];
+
+export function rollBrand(roll) {
+  const s = roll?.filmStockSnapshot;
+  if (!s || roll.unknownFilm) return '';
+  if (s.brand) return s.brand;
+  const name = String(s.name || '').trim();
+  const hit = FILM_BRANDS.find(([b]) => name.toLowerCase().startsWith(b.toLowerCase()));
+  return hit ? hit[0] : name;
+}
+export const rollFilmType = (roll) => roll?.filmType || (roll?.filmStockSnapshot?.type === 'bw' ? 'bw' : 'color');
+
+export function filmFields(camera) {
+  const roll = camera ? activeRollFor(camera.id) : null;
+  return {
+    roll,
+    brand: rollBrand(roll),
+    iso: roll?.workingISO || Number(state.settings.manualISO) || 200,
+    type: rollFilmType(roll),
+    frames: roll?.totalExposures || 36,
+    date: roll?.loadedAt || todayDate(),
+  };
+}
+
+// Short line for the main screen: "Kodak · ISO 400" / "Film not set · ISO 200".
+export function filmLine(camera) {
+  const f = filmFields(camera);
+  if (!f.roll) return t('film.lineEmpty', { iso: f.iso });
+  return `${f.roll.unknownFilm ? t('film.unknown') : rollFilmName(f.roll)} · ISO ${f.iso}`;
+}
+
+async function saveFilm(cameraId, change) {
+  const camera = state.cameras.find((c) => c.id === cameraId);
+  if (!camera) return;
+  const cur = filmFields(camera);
+  const f = { brand: cur.brand, iso: cur.iso, type: cur.type, frames: cur.frames, date: cur.date, ...change };
+  const prev = cur.roll?.filmStockSnapshot || null;
+  const sameBrand = !!prev && !!f.brand && rollBrand(cur.roll) === f.brand;
+  const colorTypes = ['color-negative', 'slide', 'cinema'];
+  const snapType = f.type === 'bw' ? 'bw' : (sameBrand && colorTypes.includes(prev.type) ? prev.type : 'color-negative');
+  const patch = {
+    filmStockId: sameBrand ? cur.roll.filmStockId || null : null,
+    filmStockSnapshot: f.brand
+      ? (sameBrand ? { ...prev, type: snapType, ...(prev.isCustom ? { boxISO: f.iso } : {}) } : { brand: f.brand, name: '', boxISO: f.iso, type: snapType, isCustom: true })
+      : null,
+    unknownFilm: !f.brand,
+    boxISO: sameBrand && !prev.isCustom ? cur.roll.boxISO ?? f.iso : f.iso,
+    workingISO: f.iso,
+    filmType: f.type,
+    totalExposures: f.frames,
+    loadedAt: f.date || todayDate(),
+  };
+  try {
+    if (cur.roll) {
+      await updateRoll(cur.roll.id, patch);
+    } else {
+      await replaceActiveRoll({
+        ...newRollDraft(cameraId),
+        ...patch,
+        cameraSnapshot: { brand: camera.brand, model: camera.model, customName: camera.customName || '' },
+      });
+      requestPersistence();
+    }
+    updateSettings({ isoOverride: null }, { rerender: false });
+    await refresh('rolls');
+    toast(t('film.saved'), 'ok', { duration: 1400 });
+  } catch (err) {
+    console.error(err);
+    toast(errorMessage(err), 'error');
   }
-  const type = roll.unknownFilm ? 'unknown' : roll.filmStockSnapshot?.type;
-  const iso = roll.workingISO ? `ISO ${roll.workingISO}` : t('film.isoUnknown');
-  return `<div class="film-card">
-    <div class="film-card__row">
-      ${thumb(roll.cartridgeImage || null, 'film', type, 'thumb--film')}
-      <div class="film-card__main">
-        <div class="film-card__title">${esc(rollFilmName(roll))}</div>
-        <div class="film-card__sub"><strong>${esc(iso)}</strong> · ${esc(t('film.loadedOn', { date: formatDate(roll.loadedAt, { short: true }) }))}</div>
-      </div>
-      <button class="btn btn--sm" data-action="load-film" data-camera="${esc(camera.id)}">${esc(t('film.change'))}</button>
+}
+
+const quickPick = ({ cid, key, values, value, placeholder, fk }) => `<div class="iso-pick ${values.length === 3 ? 'iso-pick--3' : ''}">
+  ${values.map((v) => `<button type="button" class="chip ${value === v ? 'is-active' : ''}" data-action="film-set" data-camera="${cid}" data-key="${key}" data-value="${v}" aria-pressed="${value === v}" data-fk="${fk}-${v}">${v}</button>`).join('')}
+  <input type="number" inputmode="numeric" min="1" step="1" value="${values.includes(value) ? '' : esc(value)}" placeholder="${esc(placeholder)}" aria-label="${esc(placeholder)}" data-on-change="film-input" data-camera="${cid}" data-key="${key}" data-fk="${fk}-custom">
+</div>`;
+
+export function filmFormHTML(camera) {
+  if (!camera) return '';
+  const f = filmFields(camera);
+  const cid = esc(camera.id);
+  return `<div class="film-form">
+    <div class="field"><span class="label">${esc(t('film.brandLabel'))}</span>
+      <button type="button" class="select-btn" data-action="pick-brand" data-camera="${cid}" data-fk="film-brand">
+        <span class="${f.brand ? '' : 'muted'}">${esc(f.brand || t('film.brandPlaceholder'))}</span>${icon('chevron')}
+      </button>
     </div>
+    <div class="field"><span class="label">ISO</span>
+      ${quickPick({ cid, key: 'iso', values: QUICK_ISO, value: f.iso, placeholder: t('film.other'), fk: 'film-iso' })}
+    </div>
+    <div class="field"><span class="label">${esc(t('film.typeLabel'))}</span>
+      <div class="seg">${['color', 'bw'].map((v) => `<button type="button" class="seg__btn ${f.type === v ? 'is-active' : ''}" data-action="film-set" data-camera="${cid}" data-key="type" data-value="${v}" aria-pressed="${f.type === v}">${esc(t(`film.type_${v}`))}</button>`).join('')}</div>
+    </div>
+    <div class="field"><span class="label">${esc(t('film.framesLabel'))}</span>
+      ${quickPick({ cid, key: 'frames', values: QUICK_FRAMES, value: f.frames, placeholder: t('film.other'), fk: 'film-frames' })}
+    </div>
+    <div class="field"><label for="film-date">${esc(t('film.dateLabel'))}</label>
+      <input id="film-date" type="date" value="${esc(f.date)}" max="${esc(todayDate())}" data-on-change="film-input" data-camera="${cid}" data-key="date" data-fk="film-date">
+    </div>
+    ${f.roll ? `<button type="button" class="btn btn--ghost btn--sm btn--block" data-action="film-clear" data-camera="${cid}">${esc(t('film.clear'))}</button>` : `<p class="hint">${esc(t('film.autoSaveHint'))}</p>`}
   </div>`;
 }
 
-// ---------------------------------------------------------------------------
-// Load Film: film name (with catalog suggestions), ISO, date. Nothing else.
-// The previous roll in that camera moves to history automatically.
-// ---------------------------------------------------------------------------
-const matchFilm = (text) => {
-  const q = String(text || '').trim().toLowerCase();
-  return q ? allFilms().find((f) => filmName(f).toLowerCase() === q) || null : null;
-};
-
-export function startLoadFilm({ cameraId, filmId = null } = {}) {
-  const cams = visibleCameras();
-  if (!cams.length) {
-    toast(t('cameras.addFirst'), 'info');
-    return;
-  }
-  const camId = cams.some((c) => c.id === cameraId) ? cameraId : (cams.find((c) => c.id === state.settings.activeCameraId) || cams[0]).id;
-  const film = filmId ? filmById(filmId) : null;
-  const draft = newRollDraft(camId); // id generated once → safe against double submit
-  const initialISO = film ? defaultWorkingISO(film) : '';
-  const names = [...new Set(allFilms().map(filmName))].sort((a, b) => a.localeCompare(b));
-  const replaceNote = (id) => {
-    const cur = activeRollFor(id);
-    return cur ? `<p class="note">${icon('info')}<span>${esc(t('loadFilm.replaceNote', { film: rollFilmName(cur) }))}</span></p>` : '';
-  };
-
-  const body = `<form class="form" id="load-film-form" novalidate>
-    ${cams.length > 1
-      ? selectField({ label: t('loadFilm.camera'), name: 'cameraId', value: camId, options: cams.map((c) => ({ value: c.id, label: cameraName(c) })) })
-      : `<input type="hidden" name="cameraId" value="${esc(camId)}">`}
-    <div data-replace-note>${replaceNote(camId)}</div>
-    <div class="field">
-      <label for="lf-film">${esc(t('loadFilm.film'))}</label>
-      <input id="lf-film" name="film" list="lf-films" value="${esc(film ? filmName(film) : '')}" placeholder="${esc(t('loadFilm.filmPlaceholder'))}" autocomplete="off" autocapitalize="words">
-      <datalist id="lf-films">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
-    </div>
-    <div class="field">
-      <label for="lf-iso">ISO <span class="req">*</span></label>
-      <div class="iso-pick">
-        ${QUICK_ISO.map((v) => `<button type="button" class="chip ${Number(initialISO) === v ? 'is-active' : ''}" data-iso="${v}">${v}</button>`).join('')}
-        <input id="lf-iso" name="iso" type="number" inputmode="numeric" min="1" step="1" value="${esc(initialISO)}" placeholder="ISO" aria-label="ISO">
-      </div>
-    </div>
-    ${field({ label: t('loadFilm.date'), name: 'loadedAt', type: 'date', value: draft.loadedAt, required: true })}
-    <button type="button" class="btn btn--ghost btn--block" data-empty-camera ${activeRollFor(camId) ? '' : 'hidden'}>${esc(t('loadFilm.emptyCamera'))}</button>
-  </form>`;
-  const footer = `<button class="btn btn--ghost" data-close>${esc(t('common.cancel'))}</button>
-    <button class="btn btn--primary" type="submit" form="load-film-form">${esc(t('common.save'))}</button>`;
-
+function openBrandPicker(cameraId) {
+  const camera = state.cameras.find((c) => c.id === cameraId);
+  const current = filmFields(camera).brand;
+  const body = `<div class="search">${icon('search')}<input type="search" data-brand-q placeholder="${esc(t('film.brandSearch'))}" aria-label="${esc(t('film.brandSearch'))}" autocomplete="off" autocapitalize="words" enterkeyhint="done"></div>
+    <div class="brand-list" data-brand-list></div>`;
   openSheet({
-    title: t('loadFilm.title'),
+    title: t('film.brandTitle'),
     body,
-    footer,
-    size: 'dialog',
     onMount: (el, close) => {
-      const form = $('#load-film-form', el);
-      const isoInput = form.elements.iso;
-      const syncChips = () => $$('[data-iso]', form).forEach((b) => b.classList.toggle('is-active', Number(b.dataset.iso) === Number(isoInput.value)));
-      form.addEventListener('click', (e) => {
-        const b = e.target.closest('[data-iso]');
-        if (!b) return;
-        isoInput.value = b.dataset.iso;
-        syncChips();
-      });
-      isoInput.addEventListener('input', syncChips);
-      form.elements.film.addEventListener('input', () => {
-        const f = matchFilm(form.elements.film.value);
-        if (f) {
-          isoInput.value = defaultWorkingISO(f) ?? '';
-          syncChips();
-        }
-      });
-      form.elements.cameraId.addEventListener?.('change', () => {
-        const id = form.elements.cameraId.value;
-        $('[data-replace-note]', form).innerHTML = replaceNote(id);
-        $('[data-empty-camera]', form).hidden = !activeRollFor(id);
-      });
-      $('[data-empty-camera]', form).addEventListener('click', async () => {
-        const id = form.elements.cameraId.value;
-        try {
-          await closeActiveRoll(id);
-          await refresh('rolls');
-          close();
-          toast(t('toast.cameraEmpty'));
-        } catch (err) {
-          toast(errorMessage(err), 'error');
-        }
-      });
-      let saving = false;
-      form.addEventListener('submit', async (e) => {
+      const q = el.querySelector('[data-brand-q]');
+      const list = el.querySelector('[data-brand-list]');
+      const draw = () => {
+        const text = q.value.trim();
+        const lower = text.toLowerCase();
+        const hits = FILM_BRANDS.filter(([b, a]) => !lower || b.toLowerCase().includes(lower) || a.includes(lower));
+        list.innerHTML = hits.map(([b]) => `<button type="button" class="brand-opt ${b === current ? 'is-active' : ''}" data-brand="${esc(b)}"><span>${esc(b)}</span>${b === current ? icon('check') : ''}</button>`).join('')
+          + (text && !hits.length ? `<button type="button" class="brand-opt brand-opt--custom" data-brand="${esc(text)}">${icon('plus')}<span>${esc(t('film.useBrand', { brand: text }))}</span></button>` : '')
+          + (text && !hits.length ? `<p class="hint">${esc(t('film.noBrands'))}</p>` : '');
+      };
+      q.addEventListener('input', draw);
+      q.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter') return;
         e.preventDefault();
-        if (saving) return;
-        const d = formData(form);
-        const iso = numOrNull(d.iso);
-        if (!(iso > 0)) { toast(t('loadFilm.errISO'), 'error'); isoInput.focus(); return; }
-        if (!d.loadedAt) { toast(t('loadFilm.errDate'), 'error'); return; }
-        const text = d.film.trim();
-        const stock = matchFilm(text);
-        const camera = state.cameras.find((c) => c.id === d.cameraId);
-        const roll = {
-          ...draft,
-          cameraId: d.cameraId,
-          cameraSnapshot: camera ? { brand: camera.brand, model: camera.model, customName: camera.customName || '' } : null,
-          filmStockId: stock?.id || null,
-          filmStockSnapshot: stock ? filmSnapshot(stock) : text ? { brand: '', name: text, boxISO: iso, type: null, isCustom: true } : null,
-          unknownFilm: !text,
-          boxISO: stock?.boxISO ?? iso,
-          workingISO: iso,
-          loadedAt: d.loadedAt,
-        };
-        const btn = el.querySelector('button[type=submit]');
-        saving = true;
-        busy(btn, true);
-        try {
-          await replaceActiveRoll(roll);
-          requestPersistence();
-          updateSettings({ activeCameraId: d.cameraId, isoOverride: null }, { rerender: false });
-          await refresh('rolls');
-          close();
-          toast(t('toast.filmSaved', { film: rollFilmName(roll), camera: cameraName(camera) }));
-        } catch (err) {
-          console.error(err);
-          toast(errorMessage(err), 'error');
-        } finally {
-          saving = false;
-          busy(btn, false);
-        }
+        list.querySelector('[data-brand]')?.click();
       });
+      list.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-brand]');
+        if (!b) return;
+        close();
+        saveFilm(cameraId, { brand: b.dataset.brand });
+      });
+      draw();
     },
   });
 }
 
+// Compact read-only summary (camera list); editing lives on the Camera screen.
+export function filmCardHTML(camera) {
+  if (!camera) return '';
+  return `<a class="film-card__link" href="#setup">${icon('film')}<span>${esc(filmLine(camera))}</span>${icon('chevronRight')}</a>`;
+}
+
 registerActions({
-  'load-film': (el) => startLoadFilm({ cameraId: el.dataset.camera, filmId: el.dataset.film || null }),
+  'pick-brand': (el) => openBrandPicker(el.dataset.camera),
+  'film-set': (el) => saveFilm(el.dataset.camera, { [el.dataset.key]: el.dataset.key === 'type' ? el.dataset.value : Number(el.dataset.value) }),
+  'film-clear': async (el) => {
+    try {
+      await closeActiveRoll(el.dataset.camera);
+      await refresh('rolls');
+      toast(t('toast.cameraEmpty'));
+    } catch (err) {
+      toast(errorMessage(err), 'error');
+    }
+  },
+});
+
+registerChange({
+  'film-input': (el) => {
+    const key = el.dataset.key;
+    if (key === 'date') {
+      if (el.value) saveFilm(el.dataset.camera, { date: el.value });
+      return;
+    }
+    const n = Math.round(Number(String(el.value).replace(',', '.')));
+    if (!(n > 0)) { render(); return; }
+    saveFilm(el.dataset.camera, { [key]: n });
+  },
+});
+
+registerActions({
+  'load-film': () => { location.hash = '#setup'; },
   'open-film': (el) => openFilmDetail(el.dataset.film),
   'film-favorite': (el) => toggleFavorite(el.dataset.film),
   'add-custom-film': () => openFilmForm(null),

@@ -209,3 +209,13 @@ test('trueTime maps nominal markings to exact stops', () => {
   assert.equal(trueTime(1 / 60), 1 / 64);
   assert.equal(trueTime(1), 1);
 });
+
+test('Modes trade shutter for aperture when the light allows it (SR-1, ISO 200, overcast)', () => {
+  const pick = (mode) => calculateExposure({ camera: SR1, lens: ROKKOR, focalLength: 55, iso: 200, ev100: 13, mode }).primary;
+  assert.equal(pick('balanced').N, 8);
+  assert.equal(pick('landscape').N, 11);
+  assert.equal(pick('freeze').t, 1 / 500);
+  assert.equal(pick('blur').N, 16);
+  const pairs = new Set(MODES.map((m) => `${pick(m).t}/${pick(m).N}`));
+  assert.ok(pairs.size >= 4, `only ${pairs.size} distinct pairs`);
+});

@@ -21,6 +21,8 @@ const P = {
   minus: '<path d="M5 12h14"/>',
   chevron: '<path d="M6 9l6 6 6-6"/>',
   chevronRight: '<path d="M9 6l6 6-6 6"/>',
+  chevronLeft: '<path d="M15 6l-6 6 6 6"/>',
+  aperture: '<circle cx="12" cy="12" r="9"/><path d="M12 7.8l8.95 5.17M15.64 9.9v10.33M15.64 14.1l-8.95 5.17M12 16.2l-8.95-5.17M8.36 14.1V3.77M8.36 9.9l8.95-5.17"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',
@@ -315,3 +317,8 @@ export function busy(button, on) {
   button.disabled = on;
   button.classList.toggle('is-busy', on);
 }
+
+// A system file/photo picker is open (set by the photo meter button).
+let pickingSince = 0;
+export function markPicking(on) { pickingSince = on ? Date.now() : 0; }
+export function isPicking() { return pickingSince > 0 && Date.now() - pickingSince < 5 * 60 * 1000; }
