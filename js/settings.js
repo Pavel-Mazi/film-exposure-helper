@@ -6,7 +6,7 @@ import { formatDate, formatDateTime, formatBytes } from './format.js';
 import { registerActions, registerChange, errorMessage } from './actions.js';
 import { exportBackup, backupFileName, validateBackup, importBackup, resetApp, storageInfo, loadSettings, saveSettings, DEFAULT_SETTINGS, requestPersistence } from './storage.js';
 
-export const APP_VERSION = '2.1.0';
+export const APP_VERSION = '2.1.1';
 
 export function renderSettings(root) {
   const s = state.settings;

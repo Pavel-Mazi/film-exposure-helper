@@ -97,7 +97,7 @@ export async function hydrateImages(root = document) {
 // ---------------------------------------------------------------------------
 // Toasts
 // ---------------------------------------------------------------------------
-export function toast(message, type = 'ok', { action, onAction, duration = 2600 } = {}) {
+export function toast(message, type = 'ok', { action, onAction, duration = 2600, persistent = false } = {}) {
   let host = $('#toasts');
   if (!host) {
     host = document.createElement('div');
@@ -117,7 +117,7 @@ export function toast(message, type = 'ok', { action, onAction, duration = 2600 
   if (action) {
     el.querySelector('button').addEventListener('click', () => { onAction?.(); remove(); });
   }
-  setTimeout(remove, action ? Math.max(duration, 8000) : duration);
+  if (!persistent) setTimeout(remove, action ? Math.max(duration, 8000) : duration);
 }
 
 // ---------------------------------------------------------------------------

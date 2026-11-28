@@ -85,12 +85,23 @@ function registerServiceWorker() {
   // Reload on controller change only for updates, not for the very first install.
   const hadController = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.register('./sw.js', { scope: './' }).then((reg) => {
+    let prompted = false;
     const promptUpdate = (worker) => {
+      if (prompted) return;
+      prompted = true;
       toast(t('app.updateReady'), 'info', {
         action: t('app.reload'),
+        persistent: true,
         onAction: () => worker.postMessage({ type: 'SKIP_WAITING' }),
       });
     };
+    // Not tapped? Apply the update quietly when the app goes to the background,
+    // so the next time it is opened it is already the new version.
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden' && reg.waiting && navigator.serviceWorker.controller) {
+        reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+    });
     if (reg.waiting && navigator.serviceWorker.controller) promptUpdate(reg.waiting);
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
