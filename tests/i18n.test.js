@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { DICTIONARIES } from '../js/i18n.js';
 
-const NS = ['nav','app','common','unit','errors','toast','calc','camera','result','isoSource','expMode','support','motion','lock','mode','light','suggest','warn','film','filmType','colorBalance','rollStatus','recip','loadFilm','library','cameras','cameraType','format','exposureMode','meter','compMethod','mount','lenses','lens','lensType','journal','shot','timer','settings','theme','backup'];
+const NS = ['nav','app','common','unit','errors','toast','calc','camera','result','isoSource','expMode','support','motion','lock','mode','light','suggest','warn','film','filmType','colorBalance','rollStatus','recip','loadFilm','library','cameras','cameraType','format','exposureMode','meter','compMethod','mount','lenses','lens','lensType','journal','shot','timer','settings','theme','backup','photo'];
 const dir = new URL('../js/', import.meta.url);
 const src = readdirSync(dir).filter((f) => f.endsWith('.js') && f !== 'i18n.js').map((f) => readFileSync(new URL(f, dir), 'utf8')).join('\n');
 
@@ -13,7 +13,7 @@ const re = /'([a-zA-Z]+\.[a-zA-Z0-9_.+-]+)'/g;
 for (const m of src.matchAll(re)) if (NS.includes(m[1].split('.')[0]) && !/\.(js|json|svg|png|html)$/.test(m[1])) used.add(m[1]);
 
 const expand = (prefix, ids, suffixes = ['']) => ids.forEach((id) => suffixes.forEach((s) => used.add(`${prefix}.${id}${s}`)));
-const warnCodes = ['underexposure','apertureLimitWide','shutterLimitSlow','overexposure','apertureLimitNarrow','shutterLimitFast','bulbRequired','cameraShake','tripodRecommended','motionBlurRisk','shutterLimitFreeze','blurLimited','portraitShutterLimit','landscapeWideAperture','reciprocityCorrection','reciprocityUnavailable','reciprocityOutOfRange','apertureLockUnavailable','shutterLockUnavailable','shutterPriorityEmulated','noFilm','filmIsoUnknown','filmIsoEstimated','isoOverride','filmAlmostFinished','genericLens','autoMeter','checkMeter','ttlFilter','exposureEstimated'];
+const warnCodes = ['underexposure','apertureLimitWide','shutterLimitSlow','overexposure','apertureLimitNarrow','shutterLimitFast','bulbRequired','cameraShake','tripodRecommended','motionBlurRisk','shutterLimitFreeze','blurLimited','portraitShutterLimit','landscapeWideAperture','reciprocityCorrection','reciprocityUnavailable','reciprocityOutOfRange','apertureLockUnavailable','shutterLockUnavailable','shutterPriorityEmulated','noFilm','filmIsoUnknown','filmIsoEstimated','isoOverride','filmAlmostFinished','genericLens','autoMeter','checkMeter','ttlFilter','exposureEstimated','photoMetered'];
 expand('warn', warnCodes, ['.title', '.text']);
 expand('mode', ['balanced','freeze','blur','portrait','landscape','lowlight'], ['.name', '.short', '.desc']);
 expand('light', ['sun','lightClouds','overcast','openShade','deepShade','sunset','blueHour','brightIndoor','indoor','lowIndoor','nightStreet','nightScene'], ['.name', '.desc']);

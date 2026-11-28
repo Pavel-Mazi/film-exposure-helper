@@ -7,6 +7,7 @@ import { formatAperture, formatPickShutter, formatFixedShutter, formatContinuous
 import { registerActions, registerChange, registerInput } from './actions.js';
 import { filmCardHTML, rollReciprocityModel } from './films.js';
 import { parseShutter } from './exposure.js';
+import { parseExposureExif, sceneEV100 } from './exif.js';
 
 export const LIGHT_CONDITIONS = [
   { id: 'sun', ev: 15, min: 15, max: 15, icon: 'sun' },
@@ -22,13 +23,11 @@ export const LIGHT_CONDITIONS = [
   { id: 'nightStreet', ev: 5, min: 3, max: 7, icon: 'streetLamp' },
   { id: 'nightScene', ev: 2, min: 0, max: 3, icon: 'moonStars' },
 ];
-const MAX_ADJUST = 3;
 
 export function currentEV100(s = state.settings) {
   if (s.manualEVEnabled && Number.isFinite(Number(s.manualEV))) return { ev: Number(s.manualEV), manual: true, condition: null, adj: 0 };
   const c = LIGHT_CONDITIONS.find((x) => x.id === s.lightCondition) || LIGHT_CONDITIONS[0];
-  const adj = Number(s.evAdjust?.[c.id]) || 0;
-  return { ev: c.ev + adj, manual: false, condition: c, adj };
+  return { ev: c.ev, manual: false, condition: c, adj: 0 };
 }
 
 export function resolveISO(camera, roll) {
@@ -72,17 +71,13 @@ function contextWarnings(ctx) {
   const { roll, iso, ev, lens, camera, result } = ctx;
   if (!roll) W.push({ code: 'noFilm', level: 'info', params: { iso: iso.iso } });
   else if (roll.unknownFilm && !roll.workingISO) W.push({ code: 'filmIsoUnknown', level: 'danger', params: { iso: iso.iso } });
-  else if (iso.source === 'estimated') W.push({ code: 'filmIsoEstimated', level: 'warn', params: { iso: iso.iso } });
   if (iso.source === 'override') W.push({ code: 'isoOverride', level: 'info', params: { iso: iso.iso, film: roll?.workingISO || '—' } });
-  if (roll && roll.status === 'loaded') {
-    const rem = roll.totalExposures - roll.exposuresTaken;
-    if (rem > 0 && rem <= 3) W.push({ code: 'filmAlmostFinished', level: 'warn', params: { n: rem } });
-  }
   if (lens?.generic) W.push({ code: 'genericLens', level: 'info' });
   if (result?.autoExposure) W.push({ code: 'autoMeter', level: 'info' });
   else if (camera?.hasLightMeter) W.push({ code: 'checkMeter', level: 'info' });
   if (camera?.hasLightMeter && camera.meterType === 'ttl' && Number(state.settings.ndStops) > 0) W.push({ code: 'ttlFilter', level: 'info' });
   if (!ev.manual) W.push({ code: 'exposureEstimated', level: 'info' });
+  else if (state.settings.photoMeter) W.push({ code: 'photoMetered', level: 'info' });
   return W;
 }
 
@@ -164,7 +159,6 @@ function resultHTML(ctx) {
   } else if (r.compensationAdvice?.type === 'dial') {
     advice = `<p class="note">${icon('info')}<span>${esc(t('result.ecDialAdvice', { ec: formatStops(r.compensationAdvice.value) }))}</span></p>`;
   }
-  const canLog = roll && roll.status === 'loaded';
   const meta = [
     [t('result.camera'), cameraName(camera)],
     [t('result.lens'), lensShortName(lens)],
@@ -190,11 +184,7 @@ function resultHTML(ctx) {
     ${advice}
     ${main.length ? `<ul class="warns">${main.map(warningItem).join('')}</ul>` : ''}
     ${r.suggestions.length ? `<div class="suggest"><span>${esc(t('result.suggestTitle'))}</span><ul>${r.suggestions.map((s) => `<li>${esc(t(`suggest.${s}`))}</li>`).join('')}</ul></div>` : ''}
-    <div class="result__actions">
-      <button class="btn btn--primary btn--grow" data-action="log-shot" ${canLog ? '' : 'disabled'} title="${canLog ? '' : esc(t('result.logNeedsFilm'))}">${icon('frame')}<span>${esc(t('result.logShot'))}</span></button>
-      ${timerSec ? `<button class="btn" data-action="open-timer" data-seconds="${timerSec}">${icon('timer')}<span>${esc(t('result.timer', { t: fmtT(timerSec) }))}</span></button>` : ''}
-    </div>
-    ${canLog ? '' : `<p class="hint hint--center">${esc(t('result.logNeedsFilm'))}</p>`}
+    ${timerSec ? `<div class="result__actions"><button class="btn btn--grow" data-action="open-timer" data-seconds="${timerSec}">${icon('timer')}<span>${esc(t('result.timer', { t: fmtT(timerSec) }))}</span></button></div>` : ''}
     <details class="result__details">
       <summary>${esc(t('result.details'))}</summary>
       <dl class="kv kv--compact">${meta.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>
@@ -229,38 +219,34 @@ function altsHTML(ctx) {
 
 function lightHTML(ctx) {
   const s = state.settings;
-  const ev = ctx.ev;
-  const cond = ev.condition;
+  const pm = s.manualEVEnabled ? s.photoMeter : null;
+  const manualOnly = s.manualEVEnabled && !pm;
+  let status = '';
+  if (pm) {
+    const time = new Intl.DateTimeFormat(document.documentElement.lang === 'en' ? 'en-GB' : 'ru-RU', { hour: '2-digit', minute: '2-digit' }).format(new Date(pm.at));
+    const phoneShutter = pm.t ? (pm.t < 1 ? `1/${Math.round(1 / pm.t)}` : formatDuration(pm.t)) : '';
+    const phone = [phoneShutter, pm.N ? formatAperture(pm.N) : '', pm.iso ? `ISO ${pm.iso}` : ''].filter(Boolean).join(' · ');
+    status = `<div class="meter-status">${icon('camera')}<div><strong>${esc(t('photo.active', { time }))}</strong><span>${esc(t('photo.phoneSettings', { phone: phone || '—' }))}</span></div><button class="btn btn--sm btn--ghost" data-action="photo-meter-reset">${esc(t('photo.reset'))}</button></div>`;
+  } else if (manualOnly) {
+    status = `<div class="meter-status">${icon('info')}<div><strong>${esc(t('photo.manualActive'))}</strong><span>${esc(t('photo.manualHint'))}</span></div><button class="btn btn--sm btn--ghost" data-action="photo-meter-reset">${esc(t('photo.reset'))}</button></div>`;
+  }
   return `<section class="card">
     <h3 class="card__title">${esc(t('calc.light'))}</h3>
+    <label class="btn btn--primary btn--block photo-btn">${icon('camera')}<span>${esc(t('photo.button'))}</span>
+      <input type="file" accept="image/*" capture="environment" hidden data-on-change="photo-meter">
+    </label>
+    <p class="hint hint--center">${esc(t('photo.hint'))}</p>
+    ${status}
+    <p class="light-or">${esc(t('photo.orPick'))}</p>
     <div class="light-grid ${s.manualEVEnabled ? 'is-dim' : ''}">
       ${LIGHT_CONDITIONS.map((c) => {
-        const adj = Number(s.evAdjust?.[c.id]) || 0;
         const active = !s.manualEVEnabled && s.lightCondition === c.id;
         return `<button class="light ${active ? 'is-active' : ''}" data-action="set-light" data-id="${c.id}" aria-pressed="${active}" data-fk="light-${c.id}">
           <span class="light__icon" aria-hidden="true">${icon(c.icon)}</span>
           <span class="light__name">${esc(t(`light.${c.id}.name`))}</span>
-          <span class="light__ev">EV ${esc(formatThirds(c.ev + adj))}</span>
         </button>`;
       }).join('')}
     </div>
-    ${s.manualEVEnabled
-      ? `<div class="ev-row">
-          <span class="ev-row__label">EV100</span>
-          <button class="icon-btn" data-action="manual-ev-step" data-step="-1" aria-label="−⅓ EV">${icon('minus')}</button>
-          <input class="ev-input" type="number" step="0.1" inputmode="decimal" value="${esc(Math.round(Number(s.manualEV) * 100) / 100)}" data-on-change="manual-ev" aria-label="EV100" data-fk="manual-ev">
-          <button class="icon-btn" data-action="manual-ev-step" data-step="1" aria-label="+⅓ EV">${icon('plus')}</button>
-        </div>
-        <p class="hint">${esc(t('calc.manualEVHint'))}</p>`
-      : `<div class="ev-row">
-          <span class="ev-row__label">${esc(t(`light.${cond.id}.name`))}</span>
-          <button class="icon-btn" data-action="ev-adjust" data-step="-1" aria-label="−⅓ EV" ${ev.adj <= -MAX_ADJUST ? 'disabled' : ''}>${icon('minus')}</button>
-          <span class="ev-value">${esc(formatEV(ev.ev))}</span>
-          <button class="icon-btn" data-action="ev-adjust" data-step="1" aria-label="+⅓ EV" ${ev.adj >= MAX_ADJUST ? 'disabled' : ''}>${icon('plus')}</button>
-          ${ev.adj ? `<button class="btn btn--sm btn--ghost" data-action="ev-reset">${esc(t('common.reset'))}</button>` : ''}
-        </div>
-        <p class="hint">${esc(t(`light.${cond.id}.desc`))} ${esc(cond.min !== cond.max ? t('calc.evRange', { min: cond.min, max: cond.max }) : t('calc.evBase', { ev: cond.ev }))}</p>`}
-    <label class="switch"><input type="checkbox" ${s.manualEVEnabled ? 'checked' : ''} data-on-change="toggle-manual-ev" data-fk="manual-ev-toggle"><span>${esc(t('calc.manualEV'))}</span></label>
   </section>`;
 }
 
@@ -291,22 +277,12 @@ function lensHTML(ctx) {
     }).join('')}</div>`;
   }
   const zoom = lens.focalLengthMax > lens.focalLengthMin;
-  const min = lens.focalLengthMin;
-  const max = lens.focalLengthMax;
-  const mid = min < 50 && max > 50 ? 50 : Math.round((min + max) / 2 / 5) * 5;
-  const quick = zoom ? [...new Set([min, mid, max])] : [];
-  const maxAp = maxApertureAt(lens, focal);
   const optional = (lens.optionalApertureStops || []).filter((n) => !lens.apertureStops.includes(n));
   return `<section class="card">
     <h3 class="card__title">${esc(t('calc.lens'))}</h3>
     ${list}
-    ${zoom ? `<div class="focal">
-      <div class="focal__head"><span>${esc(t('calc.focal'))}</span><strong data-focal-value>${focal} mm</strong></div>
-      <input type="range" min="${min}" max="${max}" step="1" value="${focal}" data-on-input="focal-input" data-on-change="focal-change" aria-label="${esc(t('calc.focal'))}" data-fk="focal">
-      <div class="chips">${quick.map((q) => `<button class="chip ${q === focal ? 'is-active' : ''}" data-action="set-focal" data-focal="${q}">${q} mm</button>`).join('')}</div>
-    </div>` : `<p class="focal__fixed">${esc(t('calc.focal'))}: <strong>${focal} mm</strong></p>`}
-    <p class="focal__hand" data-handheld>${icon('info')}<span>${esc(handheldText(ctx))}</span></p>
-    ${lens.constantAperture === false ? `<p class="hint">${esc(t('calc.maxApAt', { focal, N: formatAperture(maxAp) }))}</p>` : ''}
+    <p class="focal__hand" data-handheld>${icon('info')}<span>${esc(t('calc.handheldLine', { t: handheldText(ctx) }))}</span></p>
+    ${zoom ? `<p class="hint">${esc(t('calc.zoomNote', { focal }))}</p>` : ''}
     ${optional.length && !lens.generic ? `<p class="hint">${esc(t('calc.optionalStops', { stops: optional.map(formatAperture).join(', ') }))} <button class="link" data-action="edit-lens" data-lens="${esc(lens.id)}">${esc(t('common.edit'))}</button></p>` : ''}
   </section>`;
 }
@@ -329,6 +305,14 @@ function advancedHTML(ctx) {
   return `<details class="card adv" ${s.advancedOpen ? 'open' : ''} data-on-toggle>
     <summary class="card__title">${esc(t('calc.advanced'))}<span class="adv__sum">${esc(advSummary(ctx))}</span></summary>
     <div class="adv__body">
+      <div class="field"><label>${esc(t('calc.manualEV'))}</label>
+        <div class="row">
+          <button class="icon-btn" data-action="manual-ev-step" data-step="-1" aria-label="−⅓ EV">${icon('minus')}</button>
+          <input class="ev-input" type="number" step="0.1" inputmode="decimal" value="${esc(Math.round(Number(currentEV100().ev) * 100) / 100)}" data-on-change="manual-ev" aria-label="EV100" data-fk="manual-ev">
+          <button class="icon-btn" data-action="manual-ev-step" data-step="1" aria-label="+⅓ EV">${icon('plus')}</button>
+        </div>
+        <p class="hint">${esc(t('calc.manualEVHint'))}</p>
+      </div>
       <div class="field"><span class="label">${esc(t('calc.support'))}</span>
         <div class="seg">${['handheld', 'tripod'].map((v) => `<button class="seg__btn ${s.support === v ? 'is-active' : ''}" data-action="set-setting" data-key="support" data-value="${v}" aria-pressed="${s.support === v}">${esc(t(`support.${v}`))}</button>`).join('')}</div>
       </div>
@@ -451,31 +435,16 @@ function openCameraPicker() {
 registerActions({
   'pick-camera': () => openCameraPicker(),
   'choose-camera': (el) => updateSettings({ activeCameraId: el.dataset.camera }),
-  'set-light': (el) => updateSettings({ lightCondition: el.dataset.id, manualEVEnabled: false }),
-  'ev-adjust': (el) => {
-    const c = currentEV100().condition;
-    const cur = Number(state.settings.evAdjust?.[c.id]) || 0;
-    const next = Math.max(-MAX_ADJUST, Math.min(MAX_ADJUST, Math.round((cur + Number(el.dataset.step) / 3) * 3) / 3));
-    updateSettings({ evAdjust: { ...state.settings.evAdjust, [c.id]: next } });
-  },
-  'ev-reset': () => {
-    const c = currentEV100().condition;
-    const next = { ...state.settings.evAdjust };
-    delete next[c.id];
-    updateSettings({ evAdjust: next });
-  },
+  'set-light': (el) => updateSettings({ lightCondition: el.dataset.id, manualEVEnabled: false, photoMeter: null }),
+  'photo-meter-reset': () => updateSettings({ manualEVEnabled: false, photoMeter: null }),
   'manual-ev-step': (el) => {
-    const v = Math.round((Number(state.settings.manualEV) + Number(el.dataset.step) / 3) * 3) / 3;
-    updateSettings({ manualEV: Math.max(-6, Math.min(21, v)) });
+    const v = Math.round((Number(currentEV100().ev) + Number(el.dataset.step) / 3) * 3) / 3;
+    updateSettings({ manualEV: Math.max(-6, Math.min(21, v)), manualEVEnabled: true, photoMeter: null });
   },
   'set-mode': (el) => updateSettings({ preferredExposureMode: el.dataset.mode }),
   'set-lens': (el) => {
     const cam = activeCamera();
     updateSettings({ lensSelectionByCamera: { ...state.settings.lensSelectionByCamera, [cam.id]: el.dataset.lens }, lock: state.settings.lock?.type === 'aperture' ? { type: 'none', value: null } : state.settings.lock });
-  },
-  'set-focal': (el) => {
-    const lens = selectedLens(activeCamera());
-    updateSettings({ focalLengthByLens: { ...state.settings.focalLengthByLens, [lens.id]: Number(el.dataset.focal) } });
   },
   'set-setting': (el) => updateSettings({ [el.dataset.key]: el.dataset.value }),
   'set-lock': (el) => {
@@ -487,11 +456,6 @@ registerActions({
     updateSettings({ lock: { type, value } });
   },
   'reset-iso': () => updateSettings({ isoOverride: null }),
-  'log-shot': async () => {
-    const ctx = buildContext();
-    const { openShotForm } = await import('./journal.js');
-    openShotForm({ ctx });
-  },
   'open-timer': async (el) => {
     const { openTimer } = await import('./timer.js');
     openTimer(Number(el.dataset.seconds));
@@ -499,16 +463,34 @@ registerActions({
 });
 
 registerChange({
-  'toggle-manual-ev': (el) => {
-    const patch = { manualEVEnabled: el.checked };
-    if (el.checked) patch.manualEV = currentEV100({ ...state.settings, manualEVEnabled: false }).ev;
-    updateSettings(patch);
-  },
   'manual-ev': (el) => {
     const v = Number(String(el.value).replace(',', '.'));
-    if (Number.isFinite(v)) updateSettings({ manualEV: Math.max(-6, Math.min(21, v)) });
+    if (Number.isFinite(v)) updateSettings({ manualEV: Math.max(-6, Math.min(21, v)), manualEVEnabled: true, photoMeter: null });
   },
-  'focal-change': () => render(),
+  'photo-meter': async (el) => {
+    const file = el.files?.[0];
+    el.value = '';
+    if (!file) return;
+    let meta = null;
+    try {
+      meta = parseExposureExif(await file.arrayBuffer());
+    } catch (e) {
+      console.warn('EXIF read failed', e);
+    }
+    const ev = sceneEV100(meta);
+    if (!Number.isFinite(ev)) {
+      toast(t('photo.noData'), 'error', { duration: 6000 });
+      return;
+    }
+    const rounded = Math.round(ev * 3) / 3;
+    updateSettings({
+      manualEVEnabled: true,
+      manualEV: Math.max(-6, Math.min(21, rounded)),
+      photoMeter: { at: new Date().toISOString(), ev: rounded, t: meta.exposureTime, N: meta.fNumber, iso: meta.iso, bias: meta.exposureBias || 0, model: meta.model || '' },
+    });
+    toast(t('photo.done'));
+    $('#calc-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  },
   'ec-change': () => render(),
   'set-setting-select': (el) => updateSettings({ [el.dataset.key]: el.value }),
   'set-nd': (el) => updateSettings({ ndStops: Number(el.value) || 0 }),
@@ -531,11 +513,6 @@ registerChange({
 });
 
 registerInput({
-  'focal-input': (el) => {
-    const lens = selectedLens(activeCamera());
-    updateSettings({ focalLengthByLens: { ...state.settings.focalLengthByLens, [lens.id]: Number(el.value) } }, { rerender: false });
-    refreshResultOnly();
-  },
   'ec-input': (el) => {
     updateSettings({ compensation: Number(el.value) / 3 }, { rerender: false });
     refreshResultOnly();

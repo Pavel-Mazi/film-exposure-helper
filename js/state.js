@@ -77,12 +77,12 @@ export function selectedLens(camera) {
   return list.find((l) => l.id === id) || list[0] || GENERIC_LENS;
 }
 
+// No per-shot focal length input: zooms are calculated at their longest focal
+// length — the strictest handheld speed and (for variable-aperture zooms) the
+// narrowest maximum aperture, so the advice is safe anywhere in the range.
 export function focalFor(lens) {
   if (!lens) return 50;
-  const min = lens.focalLengthMin || 50;
-  const max = lens.focalLengthMax || min;
-  const saved = Number(state.settings.focalLengthByLens?.[lens.id]);
-  return saved >= min && saved <= max ? saved : min;
+  return lens.focalLengthMax || lens.focalLengthMin || 50;
 }
 
 export function allFilms() {

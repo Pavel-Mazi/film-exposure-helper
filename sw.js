@@ -1,6 +1,6 @@
 // Service worker: offline cache for the app shell and catalogs.
 // It never touches IndexedDB or localStorage, so updates cannot erase user data.
-const VERSION = 'v2.0.0';
+const VERSION = 'v2.1.0';
 const CACHE = `exposure-helper-${VERSION}`;
 const ASSETS = [
   './',
@@ -12,6 +12,7 @@ const ASSETS = [
   './js/calculator.js',
   './js/cameras.js',
   './js/catalog.js',
+  './js/exif.js',
   './js/exposure.js',
   './js/films.js',
   './js/format.js',

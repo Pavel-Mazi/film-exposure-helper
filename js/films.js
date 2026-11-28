@@ -1,17 +1,17 @@
-// Film stocks, Film Library view, Load Film flow, loaded-film card and frame counter.
+// Film stocks, Film Library view, loaded-film card and the simple Load Film form.
 import { state, refresh, render, updateSettings, allFilms, filmById, filmName, visibleCameras, cameraName, activeRollFor, rollFilmName, isFavorite } from './state.js';
 import { t, tl } from './i18n.js';
-import { esc, icon, thumb, openSheet, choose, confirmAction, toast, field, selectField, textareaField, checkField, imageField, bindImageFields, collectImages, formData, numOrNull, busy, $, $$ } from './ui.js';
-import { formatDate, formatISO, pushPullLabel, formatStops, formatThirds } from './format.js';
+import { esc, icon, thumb, openSheet, confirmAction, toast, field, selectField, textareaField, imageField, bindImageFields, collectImages, formData, numOrNull, busy, $, $$ } from './ui.js';
+import { formatDate, formatThirds, formatStops } from './format.js';
 import { registerActions, registerChange, registerInput, errorMessage } from './actions.js';
-import { loadRoll, newRollDraft, finishRoll, unloadRoll, adjustFrames, setFrameCount, updateRoll, remainingFrames, maxFrames, EXPOSURE_COUNTS, MAX_EXTRA_FRAMES } from './rolls.js';
+import { replaceActiveRoll, closeActiveRoll, newRollDraft } from './rolls.js';
 import { defaultWorkingISO, normalizeFilm } from './catalog.js';
 import { put, del, uid, nowISO, saveImage, requestPersistence } from './storage.js';
 import { reciprocity } from './exposure.js';
 
 export const FILM_TYPES = ['color-negative', 'bw', 'slide', 'cinema', 'other'];
 export const PROCESSES = ['C-41', 'B&W', 'E-6', 'ECN-2', 'Other'];
-const PUSH_PULL = [-2, -1, 0, 1, 2, 3];
+const QUICK_ISO = [100, 200, 400, 800];
 
 export const filmTypeLabel = (type) => t(`filmType.${type || 'other'}`);
 
@@ -33,337 +33,162 @@ export function filmSnapshot(f) {
 }
 
 // ---------------------------------------------------------------------------
-// Loaded film card (used on the calculator and on camera cards)
+// Loaded film card: which film is in the camera, its ISO and when it was loaded
 // ---------------------------------------------------------------------------
 export function filmCardHTML(camera, { compact = false } = {}) {
   if (!camera) return '';
   const roll = activeRollFor(camera.id);
   if (!roll) {
-    return `<div class="film-card film-card--empty ${compact ? 'film-card--compact' : ''}">
+    return `<div class="film-card film-card--empty">
       <div class="film-card__row">
         <div class="film-card__icon">${icon('film')}</div>
         <div class="film-card__main">
-          <div class="film-card__title">${esc(t('film.noneTitle'))}</div>
-          ${compact ? '' : `<div class="film-card__sub">${esc(t('film.noneText'))}</div>`}
+          <div class="film-card__title">${esc(t('film.notSet'))}</div>
+          ${compact ? '' : `<div class="film-card__sub">${esc(t('film.notSetText'))}</div>`}
         </div>
-      </div>
-      <div class="film-card__actions">
-        <button class="btn btn--primary" data-action="load-film" data-camera="${esc(camera.id)}">${icon('plus')}<span>${esc(t('film.load'))}</span></button>
-        <button class="btn btn--ghost" data-action="load-unknown-film" data-camera="${esc(camera.id)}">${esc(t('film.loadedUnknown'))}</button>
+        <button class="btn btn--sm btn--primary" data-action="load-film" data-camera="${esc(camera.id)}">${icon('plus')}<span>${esc(t('film.set'))}</span></button>
       </div>
     </div>`;
   }
-  const snap = roll.filmStockSnapshot;
-  const total = roll.totalExposures || 0;
-  const taken = roll.exposuresTaken || 0;
-  const remaining = remainingFrames(roll);
-  const pct = total ? Math.min(100, Math.round((taken / total) * 100)) : 0;
-  const complete = taken >= total;
-  const exposed = roll.status === 'exposed';
-  const pp = pushPullLabel(roll.boxISO, roll.workingISO);
-  const isoLine = roll.unknownFilm
-    ? (roll.workingISO ? t('film.isoEstimated', { iso: roll.workingISO }) : t('film.isoUnknown'))
-    : [formatISO(roll.workingISO), pp ? t('film.ratedAt', { box: roll.boxISO, stops: pp }) : '', filmTypeLabel(snap?.type), t('film.exposuresN', { n: total })].filter(Boolean).join(' · ');
-  const status = exposed ? 'exposed' : roll.unknownFilm ? 'unknown' : 'loaded';
-
-  return `<div class="film-card film-card--${status}">
+  const type = roll.unknownFilm ? 'unknown' : roll.filmStockSnapshot?.type;
+  const iso = roll.workingISO ? `ISO ${roll.workingISO}` : t('film.isoUnknown');
+  return `<div class="film-card">
     <div class="film-card__row">
-      ${thumb(roll.cartridgeImage, 'film', roll.unknownFilm ? 'unknown' : snap?.type, 'thumb--film')}
+      ${thumb(roll.cartridgeImage || null, 'film', type, 'thumb--film')}
       <div class="film-card__main">
-        <div class="title-row"><span class="film-card__title">${esc(rollFilmName(roll))}</span>${compact && !exposed ? '' : `<span class="badge badge--${status}">${esc(t(`rollStatus.${exposed ? 'exposed' : roll.unknownFilm ? 'unknownBadge' : 'loaded'}`))}</span>`}</div>
-        <div class="film-card__sub">${esc(isoLine)}</div>
-        ${compact ? '' : `<div class="film-card__meta">${esc(t('film.loadedOn', { date: formatDate(roll.loadedAt) }))}</div>`}
+        <div class="film-card__title">${esc(rollFilmName(roll))}</div>
+        <div class="film-card__sub"><strong>${esc(iso)}</strong> · ${esc(t('film.loadedOn', { date: formatDate(roll.loadedAt, { short: true }) }))}</div>
       </div>
-    </div>
-    ${roll.unknownFilm && !roll.workingISO ? `<p class="inline-warn">${icon('warn')}<span>${esc(t('film.unknownWarn'))}</span></p>` : ''}
-    <div class="counter ${complete ? 'counter--complete' : ''}">
-      <button class="counter__btn" data-action="frame-minus" data-roll="${esc(roll.id)}" aria-label="${esc(t('film.frameMinus'))}" ${taken <= 0 || exposed ? 'disabled' : ''}>${icon('minus')}</button>
-      <button class="counter__value" data-action="frame-set" data-roll="${esc(roll.id)}" aria-label="${esc(t('film.updateCount'))}">
-        <span class="counter__big">${taken}<small> / ${total}</small></span>
-        <span class="counter__label">${esc(complete ? (taken > total ? t('film.extraFrames', { n: taken - total }) : t('film.rollComplete')) : t('film.remaining', { n: remaining }))}</span>
-      </button>
-      <button class="counter__btn counter__btn--plus" data-action="frame-plus" data-roll="${esc(roll.id)}" aria-label="${esc(t('film.framePlus'))}" ${taken >= maxFrames(roll) || exposed ? 'disabled' : ''}>${icon('plus')}</button>
-    </div>
-    <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${taken}"><span style="width:${pct}%"></span></div>
-    ${compact ? '' : `<p class="film-card__hint">${esc(t('film.counterHint', { next: Math.min(taken + 1, maxFrames(roll)) }))}</p>`}
-    ${complete && !exposed ? `<div class="banner banner--ok"><strong>${esc(t('film.rollComplete'))}</strong><span>${esc(t('film.rollCompleteText'))}</span></div>` : ''}
-    ${exposed ? `<div class="banner"><strong>${esc(t('film.exposedTitle'))}</strong><span>${esc(t('film.exposedText'))}</span></div>` : ''}
-    <div class="film-card__actions film-card__actions--wrap">
-      <button class="btn btn--sm" data-action="open-roll" data-roll="${esc(roll.id)}">${esc(t('film.view'))}</button>
       <button class="btn btn--sm" data-action="load-film" data-camera="${esc(camera.id)}">${esc(t('film.change'))}</button>
-      ${exposed
-        ? `<button class="btn btn--sm btn--primary" data-action="unload-roll" data-roll="${esc(roll.id)}">${esc(t('film.unload'))}</button>`
-        : `<button class="btn btn--sm ${complete ? 'btn--primary' : ''}" data-action="finish-roll" data-roll="${esc(roll.id)}">${esc(t('film.finish'))}</button>`}
     </div>
   </div>`;
 }
 
 // ---------------------------------------------------------------------------
-// Load Film
+// Load Film: film name (with catalog suggestions), ISO, date. Nothing else.
+// The previous roll in that camera moves to history automatically.
 // ---------------------------------------------------------------------------
-function filmOptions(selectedId) {
-  const films = allFilms();
-  const groups = [];
-  const custom = films.filter((f) => f.isCustom);
-  if (custom.length) groups.push({ group: t('library.myFilms'), options: custom.map((f) => ({ value: f.id, label: `${filmName(f)} · ISO ${f.boxISO}` })) });
-  const favs = films.filter((f) => isFavorite(f.id) && !f.isCustom);
-  if (favs.length) groups.push({ group: `★ ${t('library.favorites')}`, options: favs.map((f) => ({ value: f.id, label: `${filmName(f)} · ISO ${f.boxISO}` })) });
-  for (const type of FILM_TYPES) {
-    const list = films.filter((f) => !f.isCustom && f.type === type).sort((a, b) => filmName(a).localeCompare(filmName(b)));
-    if (list.length) groups.push({ group: filmTypeLabel(type), options: list.map((f) => ({ value: f.id, label: `${filmName(f)} · ISO ${f.recommendedEI ? `${f.boxISO} (EI ${f.recommendedEI})` : f.boxISO}` })) });
-  }
-  return [{ value: '', label: t('loadFilm.chooseStock') }, ...groups, { value: '__custom__', label: `＋ ${t('loadFilm.newCustom')}` }];
-}
+const matchFilm = (text) => {
+  const q = String(text || '').trim().toLowerCase();
+  return q ? allFilms().find((f) => filmName(f).toLowerCase() === q) || null : null;
+};
 
-export async function startLoadFilm({ cameraId, filmId = null, unknown = false } = {}) {
+export function startLoadFilm({ cameraId, filmId = null } = {}) {
   const cams = visibleCameras();
   if (!cams.length) {
     toast(t('cameras.addFirst'), 'info');
     return;
   }
-  const camId = cameraId || state.settings.activeCameraId || cams[0].id;
-  const current = activeRollFor(camId);
-  if (current) {
-    const camera = state.cameras.find((c) => c.id === camId);
-    const choice = await choose({
-      title: t('loadFilm.activeTitle'),
-      message: esc(t('loadFilm.activeText', { film: rollFilmName(current), camera: cameraName(camera), taken: current.exposuresTaken, total: current.totalExposures })),
-      actions: [
-        { id: 'finish', label: t('loadFilm.finishCurrent'), style: 'primary' },
-        { id: 'unload', label: t('loadFilm.unloadCurrent') },
-        { id: 'edit', label: t('loadFilm.editCurrent') },
-      ],
-    });
-    if (!choice) return;
-    if (choice === 'edit') {
-      const { openRollSheet } = await import('./journal.js');
-      openRollSheet(current.id);
-      return;
-    }
-    try {
-      await unloadRoll(current.id, { markExposed: choice === 'finish' });
-      await refresh('rolls');
-      toast(t(choice === 'finish' ? 'toast.rollFinishedUnloaded' : 'toast.rollUnloaded'));
-    } catch (err) {
-      toast(errorMessage(err), 'error');
-      return;
-    }
-  }
-  openLoadFilmSheet({ cameraId: camId, filmId, unknown });
-}
-
-function openLoadFilmSheet({ cameraId, filmId, unknown }) {
-  const draft = newRollDraft(cameraId); // id generated once → safe against double submit
+  const camId = cams.some((c) => c.id === cameraId) ? cameraId : (cams.find((c) => c.id === state.settings.activeCameraId) || cams[0]).id;
   const film = filmId ? filmById(filmId) : null;
-  const cams = visibleCameras();
+  const draft = newRollDraft(camId); // id generated once → safe against double submit
+  const initialISO = film ? defaultWorkingISO(film) : '';
+  const names = [...new Set(allFilms().map(filmName))].sort((a, b) => a.localeCompare(b));
+  const replaceNote = (id) => {
+    const cur = activeRollFor(id);
+    return cur ? `<p class="note">${icon('info')}<span>${esc(t('loadFilm.replaceNote', { film: rollFilmName(cur) }))}</span></p>` : '';
+  };
+
   const body = `<form class="form" id="load-film-form" novalidate>
-    ${selectField({ label: t('loadFilm.camera'), name: 'cameraId', value: cameraId, options: cams.map((c) => ({ value: c.id, label: cameraName(c) + (activeRollFor(c.id) ? ` · ${t('loadFilm.hasFilm')}` : '') })) })}
-    ${checkField({ label: t('loadFilm.unknownToggle'), name: 'unknownFilm', checked: unknown, hint: t('loadFilm.unknownHint') })}
-    <div data-known ${unknown ? 'hidden' : ''}>
-      ${selectField({ label: t('loadFilm.stock'), name: 'filmStockId', value: film?.id || '', options: filmOptions(film?.id), attrs: 'data-on-change="lf-stock"' })}
-      <div class="grid-2">
-        ${field({ label: t('loadFilm.boxISO'), name: 'boxISO', type: 'number', value: film?.boxISO ?? '', attrs: 'inputmode="numeric" min="1" step="1" data-on-input="lf-iso"', required: true })}
-        ${field({ label: t('loadFilm.workingISO'), name: 'workingISO', type: 'number', value: defaultWorkingISO(film) ?? '', attrs: 'inputmode="numeric" min="1" step="1" data-on-input="lf-iso"', required: true })}
+    ${cams.length > 1
+      ? selectField({ label: t('loadFilm.camera'), name: 'cameraId', value: camId, options: cams.map((c) => ({ value: c.id, label: cameraName(c) })) })
+      : `<input type="hidden" name="cameraId" value="${esc(camId)}">`}
+    <div data-replace-note>${replaceNote(camId)}</div>
+    <div class="field">
+      <label for="lf-film">${esc(t('loadFilm.film'))}</label>
+      <input id="lf-film" name="film" list="lf-films" value="${esc(film ? filmName(film) : '')}" placeholder="${esc(t('loadFilm.filmPlaceholder'))}" autocomplete="off" autocapitalize="words">
+      <datalist id="lf-films">${names.map((n) => `<option value="${esc(n)}"></option>`).join('')}</datalist>
+    </div>
+    <div class="field">
+      <label for="lf-iso">ISO <span class="req">*</span></label>
+      <div class="iso-pick">
+        ${QUICK_ISO.map((v) => `<button type="button" class="chip ${Number(initialISO) === v ? 'is-active' : ''}" data-iso="${v}">${v}</button>`).join('')}
+        <input id="lf-iso" name="iso" type="number" inputmode="numeric" min="1" step="1" value="${esc(initialISO)}" placeholder="ISO" aria-label="ISO">
       </div>
-      <p class="hint" data-pp-label>${film?.recommendedEI ? esc(t('loadFilm.eiNote', { ei: film.recommendedEI })) : ''}</p>
     </div>
-    <div data-unknown ${unknown ? '' : 'hidden'}>
-      ${field({ label: t('loadFilm.estimatedISO'), name: 'estimatedISO', type: 'number', value: '', attrs: 'inputmode="numeric" min="1" step="1"', hint: esc(t('loadFilm.estimatedHint')) })}
-    </div>
-    <div class="field"><span class="label">${esc(t('loadFilm.exposures'))} <span class="req">*</span></span>
-      <div class="chips" role="radiogroup">
-        ${EXPOSURE_COUNTS.map((n) => `<label class="chip"><input type="radio" name="countPreset" value="${n}" ${n === (film?.availableExposureCounts?.includes(36) || !film ? 36 : film.availableExposureCounts[0]) ? 'checked' : ''} data-on-change="lf-count"><span>${n}</span></label>`).join('')}
-        <label class="chip"><input type="radio" name="countPreset" value="custom" data-on-change="lf-count"><span>${esc(t('common.custom'))}</span></label>
-      </div>
-      <input type="number" name="customCount" min="1" max="200" inputmode="numeric" placeholder="${esc(t('loadFilm.customCount'))}" hidden>
-    </div>
-    <div class="grid-2">
-      ${field({ label: t('loadFilm.dateLoaded'), name: 'loadedAt', type: 'date', value: draft.loadedAt, required: true })}
-      ${field({ label: t('loadFilm.initialFrames'), name: 'exposuresTaken', type: 'number', value: 0, attrs: 'inputmode="numeric" min="0" max="200"', hint: esc(t('loadFilm.initialHint')) })}
-    </div>
-    <details class="more"><summary>${esc(t('common.moreFields'))}</summary>
-      ${selectField({ label: t('loadFilm.pushPull'), name: 'plannedDevelopmentAdjustment', value: 0, options: PUSH_PULL.map((v) => ({ value: v, label: v === 0 ? t('loadFilm.normalDev') : v > 0 ? `Push +${v}` : `Pull ${v}` })), hint: esc(t('loadFilm.pushPullHint')) })}
-      <div class="grid-2">
-        ${field({ label: t('loadFilm.expiration'), name: 'expirationDate', type: 'month', value: '' })}
-        ${field({ label: t('loadFilm.location'), name: 'locationLoaded', value: '' })}
-      </div>
-      ${textareaField({ label: t('common.notes'), name: 'notes', value: '' })}
-      ${imageField({ label: t('loadFilm.cartridgeImage'), name: 'cartridgeImage', imageId: null, kind: 'film', variant: film?.type })}
-    </details>
+    ${field({ label: t('loadFilm.date'), name: 'loadedAt', type: 'date', value: draft.loadedAt, required: true })}
+    <button type="button" class="btn btn--ghost btn--block" data-empty-camera ${activeRollFor(camId) ? '' : 'hidden'}>${esc(t('loadFilm.emptyCamera'))}</button>
   </form>`;
   const footer = `<button class="btn btn--ghost" data-close>${esc(t('common.cancel'))}</button>
-    <button class="btn btn--primary" type="submit" form="load-film-form">${icon('film')}<span>${esc(t('film.load'))}</span></button>`;
+    <button class="btn btn--primary" type="submit" form="load-film-form">${esc(t('common.save'))}</button>`;
 
   openSheet({
     title: t('loadFilm.title'),
     body,
     footer,
+    size: 'dialog',
     onMount: (el, close) => {
       const form = $('#load-film-form', el);
-      bindImageFields(form);
-      const toggle = form.elements.unknownFilm;
-      toggle.addEventListener('change', () => {
-        $('[data-known]', form).hidden = toggle.checked;
-        $('[data-unknown]', form).hidden = !toggle.checked;
+      const isoInput = form.elements.iso;
+      const syncChips = () => $$('[data-iso]', form).forEach((b) => b.classList.toggle('is-active', Number(b.dataset.iso) === Number(isoInput.value)));
+      form.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-iso]');
+        if (!b) return;
+        isoInput.value = b.dataset.iso;
+        syncChips();
       });
-      updatePushPullLabel(form);
+      isoInput.addEventListener('input', syncChips);
+      form.elements.film.addEventListener('input', () => {
+        const f = matchFilm(form.elements.film.value);
+        if (f) {
+          isoInput.value = defaultWorkingISO(f) ?? '';
+          syncChips();
+        }
+      });
+      form.elements.cameraId.addEventListener?.('change', () => {
+        const id = form.elements.cameraId.value;
+        $('[data-replace-note]', form).innerHTML = replaceNote(id);
+        $('[data-empty-camera]', form).hidden = !activeRollFor(id);
+      });
+      $('[data-empty-camera]', form).addEventListener('click', async () => {
+        const id = form.elements.cameraId.value;
+        try {
+          await closeActiveRoll(id);
+          await refresh('rolls');
+          close();
+          toast(t('toast.cameraEmpty'));
+        } catch (err) {
+          toast(errorMessage(err), 'error');
+        }
+      });
+      let saving = false;
       form.addEventListener('submit', async (e) => {
         e.preventDefault();
-        const btn = el.querySelector('button[type=submit]');
+        if (saving) return;
         const d = formData(form);
-        const isUnknown = !!d.unknownFilm;
-        const count = d.countPreset === 'custom' ? numOrNull(d.customCount) : numOrNull(d.countPreset);
-        const errors = [];
-        let stock = null;
-        if (!isUnknown) {
-          stock = filmById(d.filmStockId);
-          if (!stock) errors.push(t('loadFilm.errStock'));
-          if (!(numOrNull(d.boxISO) > 0)) errors.push(t('loadFilm.errBoxISO'));
-          if (!(numOrNull(d.workingISO) > 0)) errors.push(t('loadFilm.errWorkingISO'));
-        }
-        if (!(count >= 1)) errors.push(t('loadFilm.errCount'));
-        if (!d.loadedAt) errors.push(t('loadFilm.errDate'));
-        if (errors.length) {
-          toast(errors[0], 'error');
-          return;
-        }
+        const iso = numOrNull(d.iso);
+        if (!(iso > 0)) { toast(t('loadFilm.errISO'), 'error'); isoInput.focus(); return; }
+        if (!d.loadedAt) { toast(t('loadFilm.errDate'), 'error'); return; }
+        const text = d.film.trim();
+        const stock = matchFilm(text);
+        const camera = state.cameras.find((c) => c.id === d.cameraId);
+        const roll = {
+          ...draft,
+          cameraId: d.cameraId,
+          cameraSnapshot: camera ? { brand: camera.brand, model: camera.model, customName: camera.customName || '' } : null,
+          filmStockId: stock?.id || null,
+          filmStockSnapshot: stock ? filmSnapshot(stock) : text ? { brand: '', name: text, boxISO: iso, type: null, isCustom: true } : null,
+          unknownFilm: !text,
+          boxISO: stock?.boxISO ?? iso,
+          workingISO: iso,
+          loadedAt: d.loadedAt,
+        };
+        const btn = el.querySelector('button[type=submit]');
+        saving = true;
         busy(btn, true);
         try {
-          const images = await collectImages(form, saveImage);
-          const camera = state.cameras.find((c) => c.id === d.cameraId);
-          const est = numOrNull(d.estimatedISO);
-          const roll = {
-            ...draft,
-            cameraId: d.cameraId,
-            cameraSnapshot: camera ? { brand: camera.brand, model: camera.model, customName: camera.customName || '' } : null,
-            unknownFilm: isUnknown,
-            filmStockId: isUnknown ? null : stock.id,
-            filmStockSnapshot: isUnknown ? null : filmSnapshot(stock),
-            boxISO: isUnknown ? null : numOrNull(d.boxISO),
-            workingISO: isUnknown ? (est > 0 ? est : null) : numOrNull(d.workingISO),
-            isoEstimated: isUnknown && est > 0,
-            plannedDevelopmentAdjustment: Number(d.plannedDevelopmentAdjustment) || 0,
-            totalExposures: count,
-            exposuresTaken: Math.max(0, numOrNull(d.exposuresTaken) || 0),
-            loadedAt: d.loadedAt,
-            expirationDate: d.expirationDate || null,
-            locationLoaded: d.locationLoaded || '',
-            notes: d.notes || '',
-            cartridgeImage: images.cartridgeImage,
-          };
-          await loadRoll(roll);
+          await replaceActiveRoll(roll);
           requestPersistence();
           updateSettings({ activeCameraId: d.cameraId, isoOverride: null }, { rerender: false });
           await refresh('rolls');
           close();
-          toast(t('toast.filmLoaded', { film: rollFilmName(roll), camera: cameraName(camera) }));
+          toast(t('toast.filmSaved', { film: rollFilmName(roll), camera: cameraName(camera) }));
         } catch (err) {
           console.error(err);
           toast(errorMessage(err), 'error');
         } finally {
+          saving = false;
           busy(btn, false);
-        }
-      });
-    },
-  });
-}
-
-function updatePushPullLabel(form) {
-  const box = numOrNull(form.elements.boxISO?.value);
-  const work = numOrNull(form.elements.workingISO?.value);
-  const label = $('[data-pp-label]', form);
-  if (!label) return;
-  const stock = filmById(form.elements.filmStockId?.value);
-  const pp = pushPullLabel(box, work);
-  const parts = [];
-  if (stock?.recommendedEI) parts.push(t('loadFilm.eiNote', { ei: stock.recommendedEI }));
-  if (pp) parts.push(t('loadFilm.ratedRelative', { stops: pp }));
-  label.textContent = parts.join(' ');
-}
-
-registerChange({
-  'lf-stock': async (el) => {
-    const form = el.form;
-    if (el.value === '__custom__') {
-      el.value = '';
-      openFilmForm(null, { onSaved: (f) => {
-        const sel = form.elements.filmStockId;
-        sel.innerHTML = filmOptions(f.id).map((o) => o.group
-          ? `<optgroup label="${esc(o.group)}">${o.options.map((x) => `<option value="${esc(x.value)}">${esc(x.label)}</option>`).join('')}</optgroup>`
-          : `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
-        sel.value = f.id;
-        sel.dispatchEvent(new Event('change', { bubbles: true }));
-      } });
-      return;
-    }
-    const f = filmById(el.value);
-    if (!f) return;
-    form.elements.boxISO.value = f.boxISO ?? '';
-    form.elements.workingISO.value = defaultWorkingISO(f) ?? '';
-    const preset = f.availableExposureCounts?.includes(36) ? 36 : f.availableExposureCounts?.[0];
-    const radio = [...form.querySelectorAll('input[name=countPreset]')].find((r) => Number(r.value) === preset);
-    if (radio) radio.checked = true;
-    updatePushPullLabel(form);
-  },
-  'lf-count': (el) => {
-    const custom = el.form.elements.customCount;
-    custom.hidden = el.value !== 'custom';
-    if (!custom.hidden) custom.focus();
-  },
-});
-
-registerInput({
-  'lf-iso': (el) => updatePushPullLabel(el.form),
-});
-
-// ---------------------------------------------------------------------------
-// Frame counter + roll actions
-// ---------------------------------------------------------------------------
-async function changeFrames(rollId, delta) {
-  const before = state.rolls.find((r) => r.id === rollId);
-  const roll = await adjustFrames(rollId, delta);
-  await refresh('rolls');
-  if (delta > 0 && before && roll.exposuresTaken === roll.totalExposures && before.exposuresTaken < roll.totalExposures) {
-    toast(t('film.rollCompleteToast'), 'info', { action: t('film.finish'), onAction: () => doFinish(rollId) });
-  } else if (delta > 0 && remainingFrames(roll) > 0 && remainingFrames(roll) <= 3) {
-    toast(t('warn.filmAlmostFinished.text', { n: remainingFrames(roll) }), 'info');
-  }
-}
-
-async function doFinish(rollId) {
-  await finishRoll(rollId);
-  await refresh('rolls');
-  toast(t('toast.rollFinished'));
-}
-
-export function openFrameCountSheet(rollId) {
-  const roll = state.rolls.find((r) => r.id === rollId);
-  if (!roll) return;
-  const body = `<form class="form" id="frame-form">
-    <p class="hint">${esc(t('film.counterExplain'))}</p>
-    ${field({ label: t('film.framesShot'), name: 'taken', type: 'number', value: roll.exposuresTaken, attrs: `inputmode="numeric" min="0" max="${maxFrames(roll)}" autofocus` })}
-    ${field({ label: t('film.totalExposures'), name: 'total', type: 'number', value: roll.totalExposures, attrs: 'inputmode="numeric" min="1" max="200"' })}
-    <p class="hint">${esc(t('film.extraHint', { n: MAX_EXTRA_FRAMES }))}</p>
-  </form>`;
-  openSheet({
-    title: t('film.updateCount'),
-    body,
-    size: 'dialog',
-    footer: `<button class="btn btn--ghost" data-close>${esc(t('common.cancel'))}</button><button class="btn btn--primary" type="submit" form="frame-form">${esc(t('common.save'))}</button>`,
-    onMount: (el, close) => {
-      const form = $('#frame-form', el);
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        const total = Math.max(1, Math.round(numOrNull(form.elements.total.value) || roll.totalExposures));
-        const taken = Math.round(numOrNull(form.elements.taken.value) ?? roll.exposuresTaken);
-        try {
-          if (total !== roll.totalExposures) await updateRoll(roll.id, { totalExposures: total });
-          await setFrameCount(roll.id, taken);
-          await refresh('rolls');
-          close();
-          toast(t('toast.saved'));
-        } catch (err) {
-          toast(errorMessage(err), 'error');
         }
       });
     },
@@ -372,29 +197,6 @@ export function openFrameCountSheet(rollId) {
 
 registerActions({
   'load-film': (el) => startLoadFilm({ cameraId: el.dataset.camera, filmId: el.dataset.film || null }),
-  'load-unknown-film': (el) => startLoadFilm({ cameraId: el.dataset.camera, unknown: true }),
-  'frame-plus': (el) => changeFrames(el.dataset.roll, 1),
-  'frame-minus': (el) => changeFrames(el.dataset.roll, -1),
-  'frame-set': (el) => openFrameCountSheet(el.dataset.roll),
-  'finish-roll': async (el) => {
-    const roll = state.rolls.find((r) => r.id === el.dataset.roll);
-    if (!roll) return;
-    const ok = await confirmAction({
-      title: t('film.finishTitle'),
-      message: esc(t('film.finishText', { film: rollFilmName(roll), taken: roll.exposuresTaken, total: roll.totalExposures })),
-      confirmLabel: t('film.finish'),
-    });
-    if (ok) await doFinish(roll.id);
-  },
-  'unload-roll': async (el) => {
-    const roll = state.rolls.find((r) => r.id === el.dataset.roll);
-    if (!roll) return;
-    const ok = await confirmAction({ title: t('film.unloadTitle'), message: esc(t('film.unloadText')), confirmLabel: t('film.unload') });
-    if (!ok) return;
-    await unloadRoll(roll.id);
-    await refresh('rolls');
-    toast(t('toast.rollUnloaded'));
-  },
   'open-film': (el) => openFilmDetail(el.dataset.film),
   'film-favorite': (el) => toggleFavorite(el.dataset.film),
   'add-custom-film': () => openFilmForm(null),
